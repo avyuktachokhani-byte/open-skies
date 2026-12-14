@@ -36,6 +36,22 @@ function fulfilImagery(route: Route): Promise<void> {
 }
 
 /**
+ * Stands in for the building tiles: a valid TileJSON and empty vector tiles (a zero-byte tile is
+ * a valid tile with no layers), so these failover tests run without the internet and the
+ * buildings source reports its (empty) data as loaded.
+ */
+function fulfilBuildings(route: Route): Promise<void> {
+  if (new URL(route.request().url()).pathname === '/planet') {
+    const tileJson = {
+      tiles: [`https://${BUILDINGS_HOST}/planet/e2e/{z}/{x}/{y}.pbf`],
+      vector_layers: [{ id: 'building', maxzoom: 14 }],
+    };
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: CORS, body: JSON.stringify(tileJson) });
+  }
+  return route.fulfill({ status: 200, contentType: 'application/x-protobuf', headers: CORS, body: Buffer.alloc(0) });
+}
+
+/**
  * What the browser itself prints when a request is blocked (it cannot be silenced from page
  * code). Anything else on the console at error level is a failure of ours.
  */
@@ -396,7 +412,7 @@ test.describe('failover', () => {
     });
     await page.route(`https://${IMAGERY_HOST}/**`, fulfilImagery);
     // The buildings layer is not under test here; keep the run independent of the internet.
-    await page.route(`https://${BUILDINGS_HOST}/**`, (route) => route.abort());
+    await page.route(`https://${BUILDINGS_HOST}/**`, fulfilBuildings);
 
     await page.goto('/?e2e=1&world=open');
     await waitUntilReady(page);
@@ -451,7 +467,7 @@ test.describe('failover', () => {
       imageryRequests += 1;
       return route.fulfill({ status: 503, headers: CORS, body: 'unavailable' });
     });
-    await page.route(`https://${BUILDINGS_HOST}/**`, (route) => route.abort());
+    await page.route(`https://${BUILDINGS_HOST}/**`, fulfilBuildings);
 
     await page.goto('/?e2e=1&world=open');
     await page.waitForFunction(() => window.__openSkies?.worldNotice !== null && window.__openSkies?.worldNotice !== undefined, undefined, {
@@ -478,7 +494,7 @@ test.describe('failover', () => {
     // The browser logs each 503 itself; nothing else may be logged as an error.
     expect(
       watch.problems.consoleErrors.filter(
-        (text) => !/^Failed to load resource: the server responded with a status of 503/.test(text) && !isBlockedRequestNoise(text),
+        (text) => !/^Failed to load resource: the server responded with a status of 503/.test(text),
       ),
     ).toEqual([]);
   });
