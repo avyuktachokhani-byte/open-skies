@@ -1,49 +1,154 @@
+/*
+ * Open Skies global styles: design tokens, reset, and the few rules that must target class
+ * names Cesium generates (they cannot live in a CSS module).
+ */
+
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: dark;
+
+  --color-bg: #05080d;
+  --color-panel: rgba(10, 14, 20, 0.72);
+  --color-panel-solid: #0a0e14;
+  --color-panel-border: rgba(255, 255, 255, 0.12);
+  --color-text: #e8eef5;
+  --color-text-dim: #a3b3c4;
+  --color-accent: #4cc2ff;
+  --color-warn: #ffb020;
+  --color-danger: #ff4d4f;
+  --color-good: #3ddc84;
+
+  --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+
+  --radius: 12px;
+  --radius-small: 8px;
+  --touch-target: 44px;
+  --panel-blur: blur(14px);
+
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+
+  /* Stacking order, lowest to highest. HUD and menus belong between canvas and loading. */
+  --z-canvas: 0;
+  --z-hud: 10;
+  --z-banner: 20;
+  --z-loading: 30;
+  --z-credits: 40;
+  --z-fatal: 50;
+  --z-credit-popup: 60;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
-html {
-  height: 100%;
+* {
+  margin: 0;
+  padding: 0;
 }
 
 html,
 body {
-  max-width: 100vw;
-  overflow-x: hidden;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
 }
 
 body {
-  min-height: 100%;
-  display: flex;
-  flex-direction: column;
-  color: var(--foreground);
-  background: var(--background);
-  font-family: Arial, Helvetica, sans-serif;
+  position: fixed;
+  inset: 0;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: 16px;
+  line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
 }
 
-* {
-  box-sizing: border-box;
-  padding: 0;
-  margin: 0;
+button {
+  font: inherit;
+  color: inherit;
 }
 
 a {
   color: inherit;
-  text-decoration: none;
 }
 
-@media (prefers-color-scheme: dark) {
-  html {
-    color-scheme: dark;
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* --- Cesium canvas ------------------------------------------------------------------------ */
+
+.cesium-widget {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.cesium-widget canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  outline: none;
+}
+
+/* --- Cesium attribution -------------------------------------------------------------------
+ * Logos and data attribution are a licence requirement (Google, Cesium ion, imagery sources).
+ * The line sits bottom-left inside the safe area and above every other layer but fatal errors. */
+
+.cesium-widget-credits {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  color: #fff;
+  font-family: var(--font-ui);
+  font-size: 10px;
+  line-height: 1.3;
+  text-shadow:
+    0 0 2px #000,
+    0 0 4px rgba(0, 0, 0, 0.8);
+}
+
+.cesium-widget-credits a,
+.cesium-widget-credits .cesium-credit-expand-link {
+  color: #fff;
+}
+
+.cesium-credit-logoContainer img {
+  display: block;
+  max-height: 22px;
+  width: auto;
+}
+
+.cesium-credit-lightbox-overlay {
+  z-index: var(--z-credit-popup) !important;
+}
+
+.cesium-credit-lightbox {
+  font-family: var(--font-ui);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

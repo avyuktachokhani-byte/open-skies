@@ -1,9 +1,114 @@
-import type { NextConfig } from "next";
+import type { NextConfig } from 'next';
+
+const isDev = process.env.NODE_ENV === 'development';
+const onVercel = process.env.VERCEL === '1';
+
+/**
+ * Explicit WebSocket origins for the multiplayer socket.
+ * CSP level 3 lets `'self'` match same-origin ws:/wss:, but older Safari does not, so the
+ * deployment's own hostnames (known at build time on Vercel) and the optional local-dev
+ * override are listed as well.
+ */
+function webSocketSources(): string[] {
+  const sources = new Set<string>();
+  for (const host of [
+    process.env.VERCEL_URL,
+    process.env.VERCEL_BRANCH_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+  ]) {
+    if (host) {
+      sources.add(`wss://${host}`);
+    }
+  }
+  const override = process.env.NEXT_PUBLIC_WS_URL;
+  if (override) {
+    try {
+      const url = new URL(override);
+      if (url.protocol === 'ws:' || url.protocol === 'wss:') {
+        sources.add(`${url.protocol}//${url.host}`);
+      }
+    } catch {
+      // Not a URL: the client reports the bad value when it tries to connect.
+    }
+  }
+  if (isDev) {
+    sources.add('ws://localhost:*');
+    sources.add('ws://127.0.0.1:*');
+  }
+  return [...sources];
+}
+
+// Hosts the 3D world streams from. Google Photorealistic 3D Tiles: tile.googleapis.com.
+// Cesium ion: api.cesium.com (endpoints) and assets.ion.cesium.com (terrain, buildings, the
+// Google logo). ion world imagery is served by Bing Maps: *.virtualearth.net.
+const SCENERY_HOSTS = ['https://tile.googleapis.com', 'https://*.cesium.com', 'https://*.virtualearth.net'];
+
+function contentSecurityPolicy(options: { allowEval: boolean }): string {
+  const scriptSrc = [
+    "'self'",
+    // Next.js bootstraps with inline scripts. Nonces would force every page to render
+    // dynamically and are incompatible with the prerendered shell (Cache Components).
+    "'unsafe-inline'",
+    // Cesium compiles its Draco / KTX2 / zip decoders from WebAssembly.
+    "'wasm-unsafe-eval'",
+    // Cesium starts workers from blob: URLs when it has to wrap a worker script.
+    'blob:',
+  ];
+  if (options.allowEval) {
+    scriptSrc.push("'unsafe-eval'");
+  }
+
+  const directives: Record<string, string[]> = {
+    'default-src': ["'self'"],
+    'script-src': scriptSrc,
+    'worker-src': ["'self'", 'blob:'],
+    // Cesium's credit display injects a <style> element; React sets style attributes.
+    'style-src': ["'self'", "'unsafe-inline'"],
+    'img-src': ["'self'", 'data:', 'blob:', ...SCENERY_HOSTS],
+    'font-src': ["'self'", 'data:'],
+    'media-src': ["'self'", 'data:', 'blob:'],
+    'connect-src': ["'self'", 'data:', 'blob:', ...SCENERY_HOSTS, ...webSocketSources()],
+    'object-src': ["'none'"],
+    'base-uri': ["'self'"],
+    'form-action': ["'self'"],
+    'frame-ancestors': ["'none'"],
+  };
+  const policy = Object.entries(directives).map(([name, values]) => `${name} ${values.join(' ')}`);
+  if (onVercel) {
+    // Not sent from local `next start` / `next dev`, where the page itself is plain http.
+    policy.push('upgrade-insecure-requests');
+  }
+  return policy.join('; ');
+}
 
 const nextConfig: NextConfig = {
-  /* config options here */
   cacheComponents: true,
   partialPrefetching: true,
+  // The development badge sits bottom-left, exactly where the map attribution must stay visible.
+  devIndicators: false,
+  async headers() {
+    return [
+      {
+        source: '/:path*',
+        headers: [
+          // React's development build needs eval for its debugging features; production does not.
+          { key: 'Content-Security-Policy', value: contentSecurityPolicy({ allowEval: isDev }) },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          // The origin must still reach tile.googleapis.com: the Google key is referrer-restricted.
+          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+          { key: 'X-Frame-Options', value: 'DENY' },
+          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), payment=(), usb=()' },
+        ],
+      },
+      {
+        // Cesium's KTX2 (Basis Universal) transcoder is an Emscripten/embind build that creates
+        // functions with `new Function`. A worker is governed by the policy served with its own
+        // script, so eval is allowed for this one DOM-less worker and nowhere else.
+        source: '/cesium/Workers/transcodeKTX2.js',
+        headers: [{ key: 'Content-Security-Policy', value: contentSecurityPolicy({ allowEval: true }) }],
+      },
+    ];
+  },
 };
 
 export default nextConfig;
