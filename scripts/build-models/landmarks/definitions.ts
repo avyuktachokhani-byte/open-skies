@@ -28,10 +28,13 @@ export function glbUrl(id: string): string {
   return `/models/landmarks/${id}.glb`;
 }
 
-/** Ids of the definition files in models/, sorted. */
+/**
+ * Ids of the definition files in models/, sorted. Files whose name starts with `_` are work in
+ * progress and are ignored until they are renamed to `<id>.ts`.
+ */
 export function definitionIds(): string[] {
   return readdirSync(MODELS_DIR)
-    .filter((f) => f.endsWith('.ts'))
+    .filter((f) => f.endsWith('.ts') && !f.startsWith('_'))
     .map((f) => f.slice(0, -3))
     .sort();
 }
