@@ -1,0 +1,418 @@
+/*
+ * Flight HUD. Glass panels over the scenery (dark translucent fill + blur + a thin border) so
+ * the readouts stay legible over bright snow, cloud or sand. Numerals are tabular monospace.
+ * The attribution line sits bottom-left (shell.module.css .credits): nothing here covers it.
+ */
+
+.hud {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-hud);
+  pointer-events: none;
+  color: var(--color-text);
+  font-family: var(--font-ui);
+}
+
+.panel {
+  position: absolute;
+  display: grid;
+  border: 1px solid var(--color-panel-border);
+  border-radius: var(--radius);
+  background: var(--color-panel);
+  -webkit-backdrop-filter: var(--panel-blur);
+  backdrop-filter: var(--panel-blur);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+
+.label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--color-text-dim);
+}
+
+.bigValue {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 34px;
+  font-weight: 600;
+  line-height: 1.05;
+}
+
+.unit {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-dim);
+}
+
+.secondary {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: var(--color-text);
+  white-space: nowrap;
+}
+
+/* --- Airspeed (left) and altitude (right), vertically centred like a primary flight display --- */
+
+.speed,
+.altitude {
+  top: 50%;
+  transform: translateY(-50%);
+  min-width: 150px;
+  gap: 4px;
+  padding: 12px 16px;
+}
+
+.speed {
+  left: calc(var(--safe-left) + 28px);
+  border-left: 3px solid var(--color-accent);
+}
+
+.altitude {
+  right: calc(var(--safe-right) + 28px);
+  border-right: 3px solid var(--color-accent);
+  justify-items: end;
+  text-align: right;
+}
+
+/* --- Heading (top centre) --- */
+
+.heading {
+  top: calc(var(--safe-top) + 14px);
+  left: 50%;
+  transform: translateX(-50%);
+  grid-auto-flow: column;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 16px;
+}
+
+.headingValue {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 24px;
+  font-weight: 600;
+}
+
+/* --- Systems strip (bottom centre, above the attribution line, whose height the shell
+ * publishes as --credits-height: it wraps to several lines on narrow screens) --- */
+
+.systems {
+  bottom: calc(var(--safe-bottom) + var(--credits-height, 40px) + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 18px;
+  padding: 10px 18px;
+  white-space: nowrap;
+}
+
+.system {
+  display: grid;
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.systemValue {
+  min-width: 3.5ch;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.throttleTrack {
+  position: relative;
+  display: block;
+  width: 72px;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.throttleFill {
+  position: absolute;
+  inset: 0;
+  background: var(--color-accent);
+  transform-origin: left center;
+}
+
+/* --- Tones --- */
+
+.toneNormal {
+  color: var(--color-text);
+}
+
+.toneDim {
+  color: var(--color-text-dim);
+}
+
+.toneGood {
+  color: var(--color-good);
+}
+
+.toneWarn {
+  color: var(--color-warn);
+}
+
+.toneDanger {
+  color: var(--color-danger);
+}
+
+/* --- Warnings (upper centre) --- */
+
+.warnings {
+  position: absolute;
+  top: calc(var(--safe-top) + 22%);
+  left: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+
+.warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 18px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-small);
+  background: rgba(10, 14, 20, 0.82);
+  -webkit-backdrop-filter: var(--panel-blur);
+  backdrop-filter: var(--panel-blur);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+  animation: warningPulse 1s ease-in-out infinite alternate;
+}
+
+@keyframes warningPulse {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.72;
+  }
+}
+
+.glyph {
+  width: 1.1em;
+  height: 1.1em;
+  flex: none;
+}
+
+/* --- Paused --- */
+
+.paused {
+  position: absolute;
+  top: calc(var(--safe-top) + 74px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  border: 1px solid var(--color-panel-border);
+  border-radius: 999px;
+  background: var(--color-panel);
+  -webkit-backdrop-filter: var(--panel-blur);
+  backdrop-filter: var(--panel-blur);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-accent);
+}
+
+.pausedHint {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: var(--color-text-dim);
+}
+
+/* --- Spawn progress and crash --- */
+
+.centreCard {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(360px, calc(100vw - 32px));
+  display: grid;
+  gap: 10px;
+  padding: 18px 20px;
+  border: 1px solid var(--color-panel-border);
+  border-radius: var(--radius);
+  background: var(--color-panel);
+  -webkit-backdrop-filter: var(--panel-blur);
+  backdrop-filter: var(--panel-blur);
+}
+
+.cardTitle {
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.cardText {
+  font-size: 14px;
+  color: var(--color-text-dim);
+}
+
+.progressTrack {
+  position: relative;
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.progressFill {
+  position: absolute;
+  inset: 0;
+  background: var(--color-accent);
+  transform-origin: left center;
+  transition: transform 300ms ease-out;
+}
+
+.crash {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: radial-gradient(ellipse at center, rgba(40, 4, 6, 0.35), rgba(40, 4, 6, 0.72));
+}
+
+.crashCard {
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+  text-align: center;
+  width: min(420px, 100%);
+  padding: 22px 24px;
+  border: 1px solid rgba(255, 77, 79, 0.5);
+  border-radius: var(--radius);
+  background: var(--color-panel);
+  -webkit-backdrop-filter: var(--panel-blur);
+  backdrop-filter: var(--panel-blur);
+}
+
+.crashTitle {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-danger);
+}
+
+/* --- Debug readout (top left) --- */
+
+.debug {
+  position: absolute;
+  top: calc(var(--safe-top) + 12px);
+  left: calc(var(--safe-left) + 12px);
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--radius-small);
+  background: rgba(10, 14, 20, 0.8);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--color-text-dim);
+}
+
+/* --- Phones and narrow windows --- */
+
+@media (max-width: 720px) {
+  .speed,
+  .altitude {
+    top: calc(var(--safe-top) + 64px);
+    transform: none;
+    min-width: 0;
+    padding: 8px 10px;
+  }
+
+  .speed {
+    left: calc(var(--safe-left) + 10px);
+  }
+
+  .altitude {
+    right: calc(var(--safe-right) + 10px);
+  }
+
+  .bigValue {
+    font-size: 24px;
+  }
+
+  .secondary {
+    font-size: 11px;
+  }
+
+  .heading {
+    top: calc(var(--safe-top) + 10px);
+    padding: 4px 12px;
+  }
+
+  .headingValue {
+    font-size: 20px;
+  }
+
+  .systems {
+    left: calc(var(--safe-left) + 10px);
+    right: calc(var(--safe-right) + 10px);
+    bottom: calc(var(--safe-bottom) + var(--credits-height, 40px) + 10px);
+    transform: none;
+    grid-auto-flow: row;
+    grid-template-columns: repeat(3, auto);
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 8px 12px;
+  }
+
+  .throttleTrack {
+    width: 40px;
+  }
+
+  .systemValue {
+    font-size: 13px;
+  }
+
+  .warnings {
+    top: calc(var(--safe-top) + 190px);
+  }
+
+  .warning {
+    font-size: 16px;
+    padding: 6px 14px;
+  }
+
+  .paused {
+    top: calc(var(--safe-top) + 150px);
+  }
+
+  .debug {
+    top: calc(var(--safe-top) + 250px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .warning {
+    animation: none;
+  }
+}

@@ -128,7 +128,23 @@ const cesium: Attribution = {
   onScreen: false,
 };
 
-export const ATTRIBUTIONS = { terrain, satellite, naturalEarth, openFreeMap, cesium } as const;
+const openStreetMap: Attribution = {
+  name: 'OpenStreetMap',
+  use: 'Building footprints, heights and colours (read from the OpenFreeMap vector tiles, extruded by the game).',
+  licence: 'Open Data Commons Open Database License (ODbL) 1.0',
+  url: 'https://www.openstreetmap.org',
+  termsUrl: 'https://www.openstreetmap.org/copyright',
+  termsQuote:
+    'You are free to copy, distribute, transmit and adapt our data, as long as you credit OpenStreetMap and its contributors. ' +
+    '[...] Where you use OpenStreetMap data, you are required to do the following two things: Provide credit to OpenStreetMap ' +
+    'by displaying our attribution notice. Make clear that the data is available under the Open Database License. [...] ' +
+    'Generally speaking, to make clear that the data is available under the Open Database License, you may link to this copyright page.',
+  requiredText: '© OpenStreetMap contributors',
+  html: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
+  onScreen: true,
+};
+
+export const ATTRIBUTIONS = { terrain, satellite, naturalEarth, openFreeMap, cesium, openStreetMap } as const;
 
 /** All sources, for an attribution screen. */
 export const ATTRIBUTION_LIST: readonly Attribution[] = Object.values(ATTRIBUTIONS);

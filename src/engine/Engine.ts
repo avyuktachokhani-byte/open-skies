@@ -1,23 +1,86 @@
 /**
  * The browser runtime. Framework-free: React only creates and disposes it.
  *
- * The Engine owns the Cesium viewer and the single requestAnimationFrame loop
- * (brief, Architecture 1). Each frame:
+ * The Engine owns the Cesium viewer, the world, the player's aircraft and the single
+ * requestAnimationFrame loop (brief, Architecture 1). Each frame:
  *   1. accumulate real time and run fixed 1/120 s steps   -> subsystem.fixedStep(dt)
  *   2. per-frame update with the interpolation factor     -> subsystem.frame(dtReal, alpha)
- *   3. world housekeeping (quality controller, terrain prefetch around world.focus, scenery
+ *   3. world housekeeping (quality controller, terrain prefetch around the aircraft, scenery
  *      layers, load progress)
  *   4. viewer.resize() + viewer.render()
+ * Built-in subsystems, in order: input (keyboard -> controls), flight (physics, ground,
+ * collision, spawn), aircraft (the exterior model), cameras. More can be attached with
+ * `engine.register(...)`; they run after the built-in ones.
  *
- * SEAM for gameplay code: everything that simulates or draws (flight model, cameras, input,
- * audio, networking, HUD feeds) is an `EngineSubsystem` attached with `engine.register(...)`.
- * Subsystems run in registration order, so register producers (input, physics) before
- * consumers (cameras), and whatever positions the camera last.
+ * API FOR THE UI (React reads low-frequency state from src/state/flightStore.ts and
+ * worldStore.ts, and calls these):
+ *
+ *   engine.telemetry                      FlightTelemetry: live values, mutated in place once per
+ *                                         frame. Read it in `useTelemetry` (a throttled rAF hook),
+ *                                         never copy it into React state at frame rate.
+ *   engine.spawn(request)                 Promise<SpawnResult>. { latDeg, lonDeg, headingDeg,
+ *                                         mode: 'air' | 'ground', aglM? }. Waits for the ground data
+ *                                         around the point (progress in flightStore.spawn), holding
+ *                                         the simulation, then places the aircraft: 'air' = flying,
+ *                                         trimmed, aglM (default 600) above the HIGHEST ground of the
+ *                                         run-in area; 'ground' = parked, parking brake set.
+ *   engine.teleport(latDeg, lonDeg, o?)   spawn() in the air at a place, keeping the present heading
+ *                                         unless o.headingDeg is given; o.aglM, o.mode as in spawn.
+ *   engine.reset()                        respawn 600 m above the ground where the aircraft is now.
+ *   engine.setAircraft(id)                swap the flight model and the 3D model in place: same
+ *                                         position and heading; flying -> trimmed at the new type's
+ *                                         cruise-safe speed at the same altitude; parked -> parked.
+ *   engine.setPaused(b) / togglePause()   physics stops, rendering and cameras continue.
+ *   engine.paused
+ *   engine.setView(v) / toggleView()      'external' (chase camera) | 'cockpit' (first person at the
+ *   engine.view                           pilot's eye, own aircraft hidden).
+ *   engine.setHandlingMode(m)             'assisted' | 'realistic'.
+ *   engine.controls                       ControlState, for on-screen controls and gamepads:
+ *                                         setStick(pitch, roll), setRudder(yaw), setBrake(0..1),
+ *                                         setTrim(-1..1), setThrottle / adjustThrottle, stepFlaps(+-1)
+ *                                         / setFlapIndex, toggleGear / setGear, toggleSpoilers /
+ *                                         setSpoiler, toggleParkingBrake / setParkingBrake, and the
+ *                                         matching getters (pitch, roll, yaw, throttle, brake, ...).
+ *   engine.cameras.recentre()             chase camera back behind the aircraft / look ahead again.
+ *   engine.applySettings(patch)           graphicsQuality, handlingMode, invertPitch, keyBindings,
+ *                                         aircraft: applies whichever of them are present.
+ *   engine.flight.spec                    AircraftSpec of the current type (flap labels, gear type...).
+ *   engine.advance(seconds)               deterministic fast-forward without rendering (tests).
+ *   engine.stats                          { fps, frameMs, busyMs }, smoothed (debug readout).
+ *   engine.world.quality                  graphics quality in effect (see world/qualityApplier.ts).
+ *   engine.aircraft.setVisible(b)         show or hide the exterior model until the next setView (which
+ *                                         hides it in 'cockpit' and shows it in 'external'). It is also
+ *                                         hidden while a spawn waits for ground data.
+ *                                         engine.aircraft.model is the Cesium.Model (null while loading).
+ *   engine.setRealtime(b)                 false: frames render but simulated time only moves through
+ *                                         advance() (tests); true: normal.
+ *
+ * Tests reach all of this through window.__openSkies (e2eHook.ts, only with ?e2e=1).
+ *
+ * Store writes: flightStore { aircraftId, modelStatus, handlingMode, view, paused, spawn, crash,
+ * crashCount, mapOpen, teleportOpen }; worldStore as before. The keys M and T only toggle
+ * `mapOpen` / `teleportOpen`; the map and the teleport dialog belong to a later phase.
  */
+import type { KeyBindingOverrides, PressAction } from './input/bindings';
 import { NO_E2E, parseE2EFlags, type E2EFlags } from '@/lib/config';
+import type { AircraftId, HandlingMode } from '@/sim/types';
+import { INITIAL_FLIGHT_STATE, flightStore, type ViewMode } from '@/state/flightStore';
+import { settingsStore, updateSettings } from '@/state/settingsStore';
 import { INITIAL_WORLD_STATE, worldStore } from '@/state/worldStore';
 import { installE2EHook, type OpenSkiesE2E } from './e2eHook';
-import { FixedStepLoop } from './loop';
+import {
+  FlightSystem,
+  defaultSpawn,
+  keyboardReferenceSpeedMs,
+  type FlightTelemetry,
+  type SpawnRequest,
+  type SpawnResult,
+} from './flight/FlightSystem';
+import { ControlState } from './input/controls';
+import { KeyboardInput } from './input/keyboard';
+import { FIXED_DT, FixedStepLoop, MAX_FRAME_DT } from './loop';
+import { AircraftRenderer } from './render/AircraftRenderer';
+import { CameraRig } from './render/CameraRig';
 import { World } from './world/World';
 import type { QualityChoice } from './world/quality';
 import { createViewer, type WorldViewer } from './world/viewer';
@@ -37,6 +100,19 @@ export interface EngineSubsystem {
   dispose?(): void;
 }
 
+/** Frame timing for the debug readout, smoothed over about a second. */
+export interface EngineFrameStats {
+  /** Frames per second. */
+  fps: number;
+  /** Real milliseconds between frames. */
+  frameMs: number;
+  /** Milliseconds the frame callback spent working (physics, cameras, rendering). */
+  busyMs: number;
+}
+
+/** Weight of the newest frame in the smoothed frame statistics. */
+const STATS_SMOOTHING = 0.05;
+
 export interface EngineOptions {
   /** Element that receives the WebGL canvas; must be laid out with a non-zero size. */
   container: HTMLElement;
@@ -46,17 +122,47 @@ export interface EngineOptions {
   creditViewport?: HTMLElement;
   /** Test switches. Defaults to the ones parsed from the page URL (`?e2e=1...`). */
   e2e?: E2EFlags;
-  /** Initial graphics quality. Defaults to 'auto'. */
-  quality?: QualityChoice;
-  /**
-   * Registers the gameplay subsystems. Runs once, after the viewer and world objects exist and
-   * before the first frame and before scenery starts loading, so cameras registered here
-   * decide which part of the world loads first.
-   */
-  setup?: (engine: Engine) => void;
+  /** Player settings to start with (see `Engine.applySettings`). Missing ones use the defaults. */
+  settings?: EngineSettings;
   /** Aborting disposes the engine; `Engine.create` then rejects with the abort reason. */
   signal?: AbortSignal;
 }
+
+/** The player settings the engine acts on (a subset of src/state/settingsStore.ts). */
+export interface EngineSettings {
+  graphicsQuality?: QualityChoice;
+  aircraft?: AircraftId;
+  handlingMode?: HandlingMode;
+  invertPitch?: boolean;
+  keyBindings?: KeyBindingOverrides;
+}
+
+export interface TeleportOptions {
+  /** True heading, degrees. Default: the present heading. */
+  headingDeg?: number;
+  /** Height above the highest ground nearby, metres. Default 600. */
+  aglM?: number;
+  /** Default 'air'. */
+  mode?: 'air' | 'ground';
+}
+
+/**
+ * Whether leaving the page should ask for confirmation: only while an aircraft is actually
+ * moving, so an accidental Ctrl+W (throttle down + pitch) does not end the flight.
+ */
+export function shouldConfirmUnload(flight: {
+  spawned: boolean;
+  crashed: boolean;
+  onGround: boolean;
+  groundSpeedMs: number;
+}): boolean {
+  return flight.spawned && !flight.crashed && (!flight.onGround || flight.groundSpeedMs > 1);
+}
+
+/** Simulated seconds `advance` runs between checks that the ground ahead is loaded. */
+const ADVANCE_CHUNK_S = 1;
+/** Collision data is kept loaded this far around the aircraft while fast-forwarding, metres. */
+const ADVANCE_GROUND_RADIUS_M = 3_000;
 
 const CONTEXT_LOST_MESSAGE =
   'The browser took the 3D graphics away from this page. This can happen when the device runs low on graphics memory or the graphics driver restarts.';
@@ -72,8 +178,21 @@ export class Engine {
   readonly viewer: WorldViewer;
   readonly world: World;
   readonly loop = new FixedStepLoop();
+  /** The pilot's controls (see the API notes at the top of this file). */
+  readonly controls = new ControlState();
+  readonly flight: FlightSystem;
+  /** The player's aircraft as drawn in the external view. */
+  readonly aircraft: AircraftRenderer;
+  readonly cameras: CameraRig;
   /** The `window.__openSkies` object when the page was opened with `?e2e=1`, else null. */
   readonly e2e: OpenSkiesE2E | null;
+  /** Smoothed frame timing (debug readout). Mutated in place every frame. */
+  readonly stats: EngineFrameStats = { fps: 0, frameMs: 0, busyMs: 0 };
+
+  private readonly keyboard: KeyboardInput;
+  private readonly firstSpawn: SpawnRequest;
+  /** False while tests drive the clock themselves with `advance` (see `setRealtime`). */
+  private realtime = true;
 
   private readonly subsystems: EngineSubsystem[] = [];
   private readonly cleanups: (() => void)[] = [];
@@ -96,9 +215,67 @@ export class Engine {
     this.viewer.scene.rethrowRenderErrors = true;
 
     this.world = new World(this.viewer, { e2e });
-    if (options.quality !== undefined) {
-      this.world.quality.setChoice(options.quality);
+    if (options.settings?.graphicsQuality !== undefined) {
+      this.world.quality.setChoice(options.settings.graphicsQuality);
     }
+
+    const settings = options.settings ?? {};
+    const aircraftId = settings.aircraft ?? INITIAL_FLIGHT_STATE.aircraftId;
+    flightStore.setState({ ...INITIAL_FLIGHT_STATE, aircraftId });
+    this.flight = new FlightSystem(
+      this.world.ground,
+      this.controls,
+      aircraftId,
+      settings.handlingMode ?? INITIAL_FLIGHT_STATE.handlingMode,
+    );
+    this.keyboard = new KeyboardInput(this.controls, (action) => this.onKeyAction(action));
+    this.keyboard.setInvertPitch(settings.invertPitch ?? false);
+    this.keyboard.setBindings(settings.keyBindings ?? {});
+    this.aircraft = new AircraftRenderer(this.viewer.scene, this.flight);
+    this.aircraft.setAircraft(aircraftId);
+    this.cameras = new CameraRig(this.viewer.camera, this.viewer.canvas, this.flight, this.world.ground);
+    this.cameras.setAircraftRadius(this.aircraft.boundingRadiusM);
+
+    // Producers before consumers; the cameras run last (see EngineSubsystem).
+    this.register({
+      name: 'input',
+      fixedStep: (dt) =>
+        this.keyboard.update(dt, {
+          iasMs: this.flight.telemetry.iasMs,
+          referenceSpeedMs: keyboardReferenceSpeedMs(this.flight.spec),
+          handlingMode: this.flight.handlingMode,
+        }),
+    });
+    this.register(this.flight);
+    this.register(this.aircraft);
+    this.register(this.cameras);
+
+    // Look at the place the first spawn will be while the world decides what it is made of.
+    this.firstSpawn = defaultSpawn(e2e.enabled && e2e.world === 'fixture');
+    this.flight.stage(this.firstSpawn);
+    this.world.setFocus(this.flight.worldFocus);
+
+    this.cleanups.push(
+      this.keyboard.attach(window),
+      this.cameras.attach(),
+      this.flight.onSpawn(() => this.cameras.snap()),
+      // The terrain under the aircraft was replaced (open world <-> offline globe): put the
+      // aircraft back at the same height above the new ground.
+      worldStore.subscribe((state, previous) => {
+        if (state.mode !== previous.mode && previous.mode !== null && state.mode !== null) {
+          void this.flight.respawnInPlace();
+        }
+      }),
+    );
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const { onGround, groundSpeedMs, crashed } = this.flight.telemetry;
+      const spawned = flightStore.getState().spawn.phase === 'ready';
+      if (shouldConfirmUnload({ spawned, crashed: crashed !== null, onGround, groundSpeedMs })) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    this.cleanups.push(() => window.removeEventListener('beforeunload', onBeforeUnload));
 
     const canvas = this.viewer.canvas;
     const onContextLost = (event: Event) => {
@@ -132,7 +309,6 @@ export class Engine {
     engine.cleanups.push(() => options.signal?.removeEventListener('abort', onAbort));
 
     try {
-      options.setup?.(engine);
       engine.start();
       await engine.world.start();
     } catch (error) {
@@ -140,6 +316,8 @@ export class Engine {
       throw error;
     }
     options.signal?.throwIfAborted();
+    // Not awaited: the UI shows the spawn's progress (flightStore.spawn) once the engine exists.
+    void engine.flight.spawn(engine.firstSpawn);
     return engine;
   }
 
@@ -164,6 +342,115 @@ export class Engine {
   /** While paused the simulation does not step; rendering and `frame()` callbacks continue. */
   setPaused(paused: boolean): void {
     this.loop.paused = paused;
+    flightStore.setState({ paused });
+  }
+
+  togglePause(): void {
+    this.setPaused(!this.loop.paused);
+  }
+
+  /** Live flight values, mutated in place once per frame (see the API notes at the top of this file). */
+  get telemetry(): FlightTelemetry {
+    return this.flight.telemetry;
+  }
+
+  /** Places the aircraft; see `FlightSystem.spawn`. */
+  spawn(request: SpawnRequest): Promise<SpawnResult> {
+    return this.flight.spawn(request);
+  }
+
+  /** Spawns at a place, in the air and on the present heading unless `options` says otherwise. */
+  teleport(latDeg: number, lonDeg: number, options: TeleportOptions = {}): Promise<SpawnResult> {
+    return this.flight.spawn({
+      latDeg,
+      lonDeg,
+      headingDeg: options.headingDeg ?? this.flight.telemetry.headingDeg,
+      mode: options.mode ?? 'air',
+      aglM: options.aglM,
+    });
+  }
+
+  /** Respawns 600 m above the ground at the present position and heading. */
+  reset(): Promise<SpawnResult> {
+    return this.flight.reset();
+  }
+
+  /** Swaps the aircraft type in place (flight model and 3D model). */
+  setAircraft(id: AircraftId): void {
+    this.flight.setAircraft(id);
+    this.aircraft.setAircraft(id);
+    this.cameras.setAircraftRadius(this.aircraft.boundingRadiusM);
+  }
+
+  get view(): ViewMode {
+    return this.cameras.mode;
+  }
+
+  /** Switches between the chase camera and the first-person view, at once. */
+  setView(view: ViewMode): void {
+    this.cameras.setMode(view);
+    this.aircraft.setVisible(view === 'external');
+    flightStore.setState({ view });
+  }
+
+  toggleView(): void {
+    this.setView(this.cameras.mode === 'external' ? 'cockpit' : 'external');
+  }
+
+  setHandlingMode(mode: HandlingMode): void {
+    this.flight.setHandlingMode(mode);
+  }
+
+  /** Applies whichever settings are present in `settings`. */
+  applySettings(settings: EngineSettings): void {
+    if (settings.graphicsQuality !== undefined) {
+      this.world.quality.setChoice(settings.graphicsQuality);
+    }
+    if (settings.handlingMode !== undefined && settings.handlingMode !== this.flight.handlingMode) {
+      this.setHandlingMode(settings.handlingMode);
+    }
+    if (settings.invertPitch !== undefined) {
+      this.keyboard.setInvertPitch(settings.invertPitch);
+    }
+    if (settings.keyBindings !== undefined) {
+      this.keyboard.setBindings(settings.keyBindings);
+    }
+    if (settings.aircraft !== undefined && settings.aircraft !== this.flight.aircraftId) {
+      this.setAircraft(settings.aircraft);
+    }
+  }
+
+  /**
+   * Fast-forwards the simulation by `seconds` in fixed steps WITHOUT rendering them, as fast as
+   * the CPU allows (tests use it so that they do not depend on the frame rate). Between chunks
+   * of one simulated second it waits for the collision data around the aircraft, so the result
+   * does not depend on download timing either. Does nothing while paused.
+   * @returns the simulated seconds actually run.
+   */
+  async advance(seconds: number): Promise<number> {
+    let remaining = Math.max(0, Math.round(seconds / FIXED_DT));
+    let done = 0;
+    const chunkSteps = Math.round(ADVANCE_CHUNK_S / FIXED_DT);
+    while (remaining > 0 && !this.isDisposed && !this.failed && !this.loop.paused) {
+      const steps = Math.min(remaining, chunkSteps);
+      for (let i = 0; i < steps; i += 1) {
+        this.loop.stepOnce(this.runFixedStep);
+      }
+      remaining -= steps;
+      done += steps;
+      this.flight.refreshTelemetry();
+      const focus = this.flight.worldFocus;
+      await this.world.ground.ensureLoaded(focus.latRad, focus.lonRad, ADVANCE_GROUND_RADIUS_M);
+    }
+    return done * FIXED_DT;
+  }
+
+  /**
+   * false: frames no longer advance the simulation; only `advance` does (tests take the clock).
+   * true (default): normal real-time stepping.
+   */
+  setRealtime(realtime: boolean): void {
+    this.realtime = realtime;
   }
 
   /**
@@ -216,6 +503,46 @@ export class Engine {
       this.viewer.destroy();
     }
     worldStore.setState(INITIAL_WORLD_STATE);
+    flightStore.setState(INITIAL_FLIGHT_STATE);
+  }
+
+  /** One-shot key actions (see src/engine/input/bindings.ts). */
+  private onKeyAction(action: PressAction): void {
+    switch (action) {
+      case 'flapsDown':
+        this.controls.stepFlaps(1);
+        break;
+      case 'flapsUp':
+        this.controls.stepFlaps(-1);
+        break;
+      case 'gear':
+        // Like the real lever's ground lock: the gear cannot be raised while the wheels carry the aircraft.
+        if (!this.controls.gearDown || !this.flight.telemetry.onGround) {
+          this.controls.toggleGear();
+        }
+        break;
+      case 'spoilers':
+        this.controls.toggleSpoilers();
+        break;
+      case 'view':
+        this.toggleView();
+        break;
+      case 'map':
+        flightStore.setState((state) => ({ mapOpen: !state.mapOpen }));
+        break;
+      case 'teleport':
+        flightStore.setState((state) => ({ teleportOpen: !state.teleportOpen }));
+        break;
+      case 'pause':
+        this.togglePause();
+        break;
+      case 'reset':
+        void this.reset();
+        break;
+      case 'debug':
+        updateSettings({ showDebug: !settingsStore.getState().showDebug });
+        break;
+    }
   }
 
   private readonly onAnimationFrame = (nowMs: number): void => {
@@ -228,9 +555,12 @@ export class Engine {
     this.lastFrameMs = nowMs;
 
     try {
-      const timing = this.loop.advance(dtSeconds, this.runFixedStep);
+      const timing = this.loop.advance(this.realtime ? dtSeconds : 0, this.runFixedStep);
+      // With the clock in the tests' hands the latest state is drawn as it is.
+      const alpha = this.realtime ? timing.alpha : 1;
+      const dtReal = Math.min(Math.max(dtSeconds, 0), MAX_FRAME_DT);
       for (const subsystem of this.subsystems) {
-        subsystem.frame?.(timing.dtReal, timing.alpha);
+        subsystem.frame?.(dtReal, alpha);
       }
       this.world.frame(dtSeconds, this.lastBusySeconds);
       this.viewer.resize();
@@ -248,6 +578,7 @@ export class Engine {
     }
 
     this.lastBusySeconds = (performance.now() - startedMs) / 1000;
+    this.updateStats(dtSeconds, this.lastBusySeconds);
     this.rafHandle = requestAnimationFrame(this.onAnimationFrame);
   };
 
@@ -256,6 +587,18 @@ export class Engine {
       subsystem.fixedStep?.(dt);
     }
   };
+
+  private updateStats(frameSeconds: number, busySeconds: number): void {
+    if (!(frameSeconds > 0)) {
+      return;
+    }
+    const stats = this.stats;
+    const frameMs = Math.min(frameSeconds, 1) * 1000;
+    const weight = stats.frameMs === 0 ? 1 : STATS_SMOOTHING;
+    stats.frameMs += (frameMs - stats.frameMs) * weight;
+    stats.busyMs += (busySeconds * 1000 - stats.busyMs) * weight;
+    stats.fps = 1000 / stats.frameMs;
+  }
 
   private isContextLost(): boolean {
     const canvas = this.viewer.canvas;

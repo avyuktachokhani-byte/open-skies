@@ -56,6 +56,20 @@ export class FixedStepLoop {
   }
 
   /**
+   * Runs exactly one fixed step outside the frame rhythm (deterministic fast-forward for
+   * tests). Counts towards `stepCount` / `simTime`; does nothing while paused.
+   * @returns true when the step ran.
+   */
+  stepOnce(step: (dt: number) => void): boolean {
+    if (this.paused) {
+      return false;
+    }
+    step(FIXED_DT);
+    this.steps += 1;
+    return true;
+  }
+
+  /**
    * Advances by one rendered frame.
    * @param dtRealSeconds real time since the previous frame; non-finite or negative values count as 0.
    * @param step called once per fixed step with FIXED_DT.

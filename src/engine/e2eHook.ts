@@ -7,13 +7,15 @@
  * Extending it: add a member to `OpenSkiesE2E` and define it in `installE2EHook`, or, from
  * another module, augment the interface and assign onto `engine.e2e` (the object is mutable).
  */
-import { Cartesian3, Cartographic, Math as CesiumMath } from 'cesium';
+import { Cartesian3, Cartographic, Math as CesiumMath, PerspectiveFrustum, SceneTransforms } from 'cesium';
 import { ecefToGeodetic, geodeticToEcef, type Geodetic } from '@/lib/geo/ecef';
 import { ecefToEnuMatrix } from '@/lib/geo/frames';
 import type { Mat3 } from '@/lib/geo/wgs84';
-import type { Vec3 } from '@/sim/types';
+import type { AircraftId, CrashReason, HandlingMode, Vec3 } from '@/sim/types';
+import { flightStore, type ModelStatus, type SpawnPhase, type ViewMode } from '@/state/flightStore';
 import { worldStore } from '@/state/worldStore';
 import type { Engine, EngineSubsystem } from './Engine';
+import type { FlightTelemetry, SpawnRequest, SpawnResult } from './flight/FlightSystem';
 import type { WorldMode } from './world/modes';
 import { TerrariumTerrainSource, terrariumTileUrl } from './world/terrain/sources';
 import { loadTerrariumTile } from './world/terrain/terrariumLoader';
@@ -61,6 +63,62 @@ export interface E2ETerrainStats {
   downloadedBytes: number;
   /** True when tiles are fetched and decoded in a Web Worker. */
   worker: boolean;
+}
+
+export interface E2EFlightState {
+  view: ViewMode;
+  paused: boolean;
+  aircraft: AircraftId;
+  handlingMode: HandlingMode;
+  /** Crashes since the engine started. */
+  crashCount: number;
+  /** Why the aircraft is a wreck right now (until the respawn), or null. */
+  crashed: CrashReason | null;
+  onGround: boolean;
+  /** 'ready' once the aircraft has been placed and released. */
+  spawn: SpawnPhase;
+  /** True when the last spawn had to estimate the ground height. */
+  spawnEstimated: boolean;
+  /** The exterior 3D model of the aircraft. */
+  model: ModelStatus;
+  mapOpen: boolean;
+  teleportOpen: boolean;
+}
+
+/** Positions to hold the controls at; omitted members stay as they are. */
+export interface E2EControls {
+  /** -1..1, positive = stick back = nose up. */
+  pitch?: number;
+  /** -1..1, positive = roll right. */
+  roll?: number;
+  /** -1..1, positive = nose right. */
+  yaw?: number;
+  throttle?: number;
+  brake?: number;
+  parkingBrake?: boolean;
+  flapIndex?: number;
+  gearDown?: boolean;
+  spoiler?: number;
+}
+
+export interface E2EView {
+  /** Distance from the camera to the pilot's eye point, metres. */
+  cameraToEyeM: number;
+  /** Distance from the camera to the aircraft's centre of gravity, metres. */
+  cameraToAircraftM: number;
+  /** Camera height above the highest surface under it, metres; null when the ground there is unknown. */
+  cameraAboveSurfaceM: number | null;
+  /** True when the exterior model is loaded and being drawn. */
+  aircraftShown: boolean;
+  /**
+   * Where the aircraft's bounding sphere falls on the canvas, in CSS pixels; null when it is
+   * behind the camera.
+   */
+  aircraftOnScreen: { x: number; y: number; radiusPx: number; insideViewport: boolean } | null;
+  /** Chase camera: degrees round from straight behind (+ = view turned right), degrees above, metres away. */
+  orbit: { yawDeg: number; pitchDeg: number; distanceM: number };
+  /** First-person head: degrees right and up of straight ahead. */
+  look: { yawDeg: number; pitchDeg: number };
 }
 
 export interface OpenSkiesE2E {
@@ -124,6 +182,34 @@ export interface OpenSkiesE2E {
   };
   /** Sets the world clock (sun, moon, stars) to an ISO 8601 instant, e.g. "2026-06-21T16:00:00Z". */
   setTime(iso: string): void;
+  /** A copy of the live flight telemetry. */
+  readonly telemetry: FlightTelemetry;
+  readonly state: E2EFlightState;
+  /** What the cameras are doing. */
+  readonly view: E2EView;
+  /** Present control positions (keyboard and held values combined). */
+  readonly controls: Required<E2EControls>;
+  /** Holds controls at the given positions until changed (stick, rudder and brake add to the keyboard). */
+  setControls(controls: E2EControls): void;
+  /** Places the aircraft (Engine.spawn); resolves once it has been released. */
+  spawn(request: SpawnRequest): Promise<SpawnResult>;
+  setAircraft(id: AircraftId): void;
+  /** Shows or hides the player's exterior model without moving the camera (pixel comparisons). */
+  setAircraftVisible(visible: boolean): void;
+  /** Switches the view like the C key does. */
+  setView(view: ViewMode): void;
+  /**
+   * Runs the simulation for `seconds` in fixed steps without rendering them (Engine.advance).
+   * @returns the simulated seconds actually run (0 while paused).
+   */
+  advance(seconds: number): Promise<number>;
+  /** false: only `advance` moves the simulation, frames do not (deterministic tests). */
+  setRealtime(realtime: boolean): void;
+  /**
+   * Resolves true once the world's first view has loaded, the aircraft has been placed, its
+   * 3D model is on screen and the globe has no tiles left to load; false after `timeoutMs`.
+   */
+  waitForScenery(timeoutMs?: number): Promise<boolean>;
   /** Uncaught errors, unhandled rejections and engine failures seen since the hook was installed. */
   readonly errors: string[];
 }
@@ -179,6 +265,50 @@ function castRay(
   };
 }
 
+function describeView(engine: Engine): E2EView {
+  const { cameras, flight, viewer } = engine;
+  const aircraft = flight.state.pos;
+  const camera = cameras.position;
+  const cameraToAircraftM = Math.hypot(camera[0] - aircraft[0], camera[1] - aircraft[1], camera[2] - aircraft[2]);
+  const cameraGeodetic = ecefToGeodetic(camera[0], camera[1], camera[2], { lat: 0, lon: 0, height: 0 });
+  const surface = engine.world.ground.sampleHeight(cameraGeodetic.lat, cameraGeodetic.lon, cameraGeodetic.height + 2);
+
+  let aircraftOnScreen: E2EView['aircraftOnScreen'] = null;
+  const canvas = viewer.canvas;
+  const centre = SceneTransforms.worldToWindowCoordinates(
+    viewer.scene,
+    new Cartesian3(aircraft[0], aircraft[1], aircraft[2]),
+  );
+  const frustum = viewer.camera.frustum;
+  if (centre !== undefined && frustum instanceof PerspectiveFrustum && cameraToAircraftM > 0) {
+    // Pixels per radian at the centre of the picture, from the vertical field of view.
+    const fovy = frustum.fovy ?? frustum.fov ?? Math.PI / 3;
+    const pixelsPerUnit = canvas.clientHeight / 2 / Math.tan(fovy / 2);
+    const radiusPx = (engine.aircraft.boundingRadiusM / cameraToAircraftM) * pixelsPerUnit;
+    aircraftOnScreen = {
+      x: centre.x,
+      y: centre.y,
+      radiusPx,
+      insideViewport:
+        centre.x >= 0 && centre.x <= canvas.clientWidth && centre.y >= 0 && centre.y <= canvas.clientHeight,
+    };
+  }
+
+  return {
+    cameraToEyeM: Math.hypot(camera[0] - cameras.eye[0], camera[1] - cameras.eye[1], camera[2] - cameras.eye[2]),
+    cameraToAircraftM,
+    cameraAboveSurfaceM: surface === undefined ? null : cameraGeodetic.height - surface,
+    aircraftShown: engine.aircraft.model?.show === true,
+    aircraftOnScreen,
+    orbit: {
+      yawDeg: toDegrees(cameras.orbitState.yaw),
+      pitchDeg: toDegrees(cameras.orbitState.pitch),
+      distanceM: cameras.orbitState.distanceM,
+    },
+    look: { yawDeg: toDegrees(cameras.lookState.yaw), pitchDeg: toDegrees(cameras.lookState.pitch) },
+  };
+}
+
 export function installE2EHook(engine: Engine): { api: OpenSkiesE2E; uninstall: () => void } {
   const errors: string[] = [];
 
@@ -197,6 +327,13 @@ export function installE2EHook(engine: Engine): { api: OpenSkiesE2E; uninstall: 
   });
 
   let unpinCamera: (() => void) | null = null;
+  /** The stick position `setControls` is holding (pitch and roll are set together). */
+  const heldStick = { pitch: 0, roll: 0 };
+  const removeSpawnListener = engine.flight.onSpawn(() => {
+    // A spawn centres every control.
+    heldStick.pitch = 0;
+    heldStick.roll = 0;
+  });
 
   const api: OpenSkiesE2E = {
     get ready() {
@@ -266,7 +403,8 @@ export function installE2EHook(engine: Engine): { api: OpenSkiesE2E; uninstall: 
     setFocus(focus) {
       engine.world.setFocus(
         focus === null
-          ? null
+          ? // Back to normal: the world loads around the aircraft.
+            engine.flight.worldFocus
           : { latRad: toRadians(focus.latDeg), lonRad: toRadians(focus.lonDeg), heightM: focus.heightM },
       );
     },
@@ -301,6 +439,114 @@ export function installE2EHook(engine: Engine): { api: OpenSkiesE2E; uninstall: 
       }
       engine.world.setTime(date);
     },
+    get telemetry() {
+      return { ...engine.telemetry };
+    },
+    get state() {
+      const flight = flightStore.getState();
+      return {
+        view: flight.view,
+        paused: engine.paused,
+        aircraft: engine.flight.aircraftId,
+        handlingMode: engine.flight.handlingMode,
+        crashCount: flight.crashCount,
+        crashed: engine.flight.state.crashed,
+        onGround: engine.flight.state.onGround,
+        spawn: flight.spawn.phase,
+        spawnEstimated: flight.spawn.estimated,
+        model: flight.modelStatus,
+        mapOpen: flight.mapOpen,
+        teleportOpen: flight.teleportOpen,
+      };
+    },
+    get view() {
+      return describeView(engine);
+    },
+    get controls() {
+      const controls = engine.controls;
+      return {
+        pitch: controls.pitch,
+        roll: controls.roll,
+        yaw: controls.yaw,
+        throttle: controls.throttle,
+        brake: controls.brake,
+        parkingBrake: controls.parkingBrake,
+        flapIndex: controls.flapIndex,
+        gearDown: controls.gearDown,
+        spoiler: controls.spoiler,
+      };
+    },
+    setControls(held) {
+      const controls = engine.controls;
+      if (held.pitch !== undefined || held.roll !== undefined) {
+        held.pitch ??= heldStick.pitch;
+        held.roll ??= heldStick.roll;
+        heldStick.pitch = held.pitch;
+        heldStick.roll = held.roll;
+        controls.setStick(held.pitch, held.roll);
+      }
+      if (held.yaw !== undefined) {
+        controls.setRudder(held.yaw);
+      }
+      if (held.throttle !== undefined) {
+        controls.setThrottle(held.throttle);
+      }
+      if (held.brake !== undefined) {
+        controls.setBrake(held.brake);
+      }
+      if (held.parkingBrake !== undefined) {
+        controls.setParkingBrake(held.parkingBrake);
+      }
+      if (held.flapIndex !== undefined) {
+        controls.setFlapIndex(held.flapIndex);
+      }
+      if (held.gearDown !== undefined) {
+        controls.setGear(held.gearDown);
+      }
+      if (held.spoiler !== undefined) {
+        controls.setSpoiler(held.spoiler);
+      }
+    },
+    spawn(request) {
+      return engine.spawn(request);
+    },
+    setAircraft(id) {
+      engine.setAircraft(id);
+    },
+    setAircraftVisible(visible) {
+      engine.aircraft.setVisible(visible);
+    },
+    setView(view) {
+      engine.setView(view);
+    },
+    advance(seconds) {
+      return engine.advance(seconds);
+    },
+    setRealtime(realtime) {
+      engine.setRealtime(realtime);
+    },
+    waitForScenery(timeoutMs = 60_000) {
+      const deadline = performance.now() + timeoutMs;
+      return new Promise<boolean>((resolve) => {
+        const check = () => {
+          const flight = flightStore.getState();
+          const settled =
+            !engine.disposed &&
+            engine.world.ready &&
+            flight.spawn.phase === 'ready' &&
+            flight.modelStatus === 'ready' &&
+            engine.viewer.scene.globe.tilesLoaded;
+          if (settled) {
+            resolve(true);
+          } else if (engine.disposed || performance.now() >= deadline) {
+            resolve(false);
+          } else {
+            window.setTimeout(check, 100);
+          }
+        };
+        check();
+      });
+    },
     errors,
   };
 
@@ -312,6 +558,7 @@ export function installE2EHook(engine: Engine): { api: OpenSkiesE2E; uninstall: 
       window.removeEventListener('error', onError);
       window.removeEventListener('unhandledrejection', onRejection);
       unsubscribeStore();
+      removeSpawnListener();
       if (window.__openSkies === api) {
         delete window.__openSkies;
       }

@@ -27,6 +27,9 @@ interface Place {
   toleranceM: number;
 }
 
+/** Every third-party host the open world may use (brief: terrain, imagery, buildings). */
+const OPEN_DATA_HOSTS = ['s3.amazonaws.com', 'tiles.maps.eox.at', 'tiles.openfreemap.org'];
+
 const PLACES: Place[] = [
   { name: 'Mount Everest summit', latDeg: 27.9881, lonDeg: 86.925, publishedM: 8849, searchRadiusM: 300, toleranceM: 120 },
   { name: 'Mount Fuji summit', latDeg: 35.3606, lonDeg: 138.7274, publishedM: 3776, searchRadiusM: 300, toleranceM: 40 },
@@ -109,8 +112,12 @@ test.describe('@live open world', () => {
     expect(stats?.worker).toBe(true);
     expect(stats?.failed).toBe(0);
 
-    // The world really came from the two open-data hosts and from nowhere else.
-    expect([...watch.thirdPartyHosts.keys()].sort()).toEqual(['s3.amazonaws.com', 'tiles.maps.eox.at']);
+    // The world really came from the open-data hosts and from nowhere else: terrain and imagery
+    // always, OpenFreeMap building tiles when the aircraft starts over a city (the default start
+    // is above New York harbour).
+    const hosts = [...watch.thirdPartyHosts.keys()].sort();
+    expect(hosts).toEqual(expect.arrayContaining(['s3.amazonaws.com', 'tiles.maps.eox.at']));
+    expect(hosts.filter((host) => !OPEN_DATA_HOSTS.includes(host))).toEqual([]);
     expect(watch.forbiddenRequests).toEqual([]);
     expect(await page.evaluate(() => window.__openSkies?.errors)).toEqual([]);
     expect(watch.problems).toEqual({ consoleErrors: [], pageErrors: [], badResponses: [] });

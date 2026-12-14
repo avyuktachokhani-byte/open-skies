@@ -1,0 +1,24 @@
+openfreemap-14-8123-5651.pbf
+============================
+
+A real, unmodified Mapbox Vector Tile (zoom 14, x 8123, y 5651: Mont-Saint-Michel, France),
+downloaded on 2026-12-14 from OpenFreeMap:
+
+  https://tiles.openfreemap.org/planet/20261122_124456_pt/14/8123/5651.pbf
+
+It is used only as test data for the buildings decoder (tests/unit/engine/buildings). The tile
+was chosen because it is small (38 618 bytes) and still has building outlines with holes,
+building:parts that start above the ground and outlines marked hide_3d.
+
+Data licence
+------------
+Contains information from OpenStreetMap, which is made available under the Open Database
+License (ODbL) 1.0: https://opendatacommons.org/licenses/odbl/1-0/
+
+  © OpenStreetMap contributors — https://www.openstreetmap.org/copyright
+
+Tile production and schema: OpenFreeMap (https://openfreemap.org), OpenMapTiles schema
+(© OpenMapTiles, https://openmaptiles.org).
+
+This file is a produced work of the OpenStreetMap database distributed under the same terms;
+the attribution above must stay with it.

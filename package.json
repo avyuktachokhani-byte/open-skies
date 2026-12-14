@@ -14,7 +14,9 @@
     "test:e2e": "playwright test",
     "test:e2e:live": "OPEN_SKIES_LIVE=1 playwright test --project=desktop",
     "build:ocean-mask": "node scripts/build-ocean-mask.mjs",
-    "build:models": "tsx scripts/build-models/index.ts"
+    "build:models": "tsx scripts/build-models/index.ts",
+    "dev:ws": "tsx scripts/dev-ws-server.ts",
+    "build:landmarks": "tsx scripts/build-models/landmarks/index.ts"
   },
   "dependencies": {
     "@mapbox/vector-tile": "^3.0.0",

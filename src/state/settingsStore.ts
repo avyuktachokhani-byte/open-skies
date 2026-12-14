@@ -12,7 +12,10 @@
 import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
 import { z } from 'zod';
+import { sanitizeOverrides, type KeyBindingOverrides } from '@/engine/input/bindings';
 import { QUALITY_CHOICES } from '@/engine/world/quality';
+import { UNIT_SYSTEMS } from '@/lib/units';
+import { AIRCRAFT_IDS } from '@/sim/types';
 
 export const SETTINGS_VERSION = 1;
 export const SETTINGS_STORAGE_KEY = 'open-skies.settings';
@@ -22,6 +25,21 @@ const settingsSchema = z.object({
   graphicsQuality: z.enum(QUALITY_CHOICES).catch('auto'),
   /** The player dismissed the scenery banner (it stays recallable from its chip). */
   sceneryBannerDismissed: z.boolean().catch(false),
+  /** Units of the HUD readouts: aviation (kt, ft, fpm), metric or imperial. */
+  units: z.enum(UNIT_SYSTEMS).catch('aviation'),
+  /** The aircraft type the player last flew. */
+  aircraft: z.enum(AIRCRAFT_IDS).catch('c172s'),
+  /** 'assisted': the stick commands rates and the aircraft holds attitude; 'realistic': raw surfaces. */
+  handlingMode: z.enum(['assisted', 'realistic']).catch('assisted'),
+  /** false: W pushes the nose down, S pulls it up. true: the other way round. */
+  invertPitch: z.boolean().catch(false),
+  /** Rebound keys: only the actions the player changed (see src/engine/input/bindings.ts). */
+  keyBindings: z
+    .unknown()
+    .transform((value): KeyBindingOverrides => sanitizeOverrides(value))
+    .catch({}),
+  /** Frame-rate / quality / position readout in the HUD. */
+  showDebug: z.boolean().catch(false),
 });
 
 export type Settings = z.infer<typeof settingsSchema>;

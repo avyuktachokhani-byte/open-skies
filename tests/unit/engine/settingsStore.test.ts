@@ -25,8 +25,17 @@ describe('settings parsing', () => {
     settings = await freshModule();
   });
 
-  it('defaults to automatic quality with the banner showing', () => {
-    expect(settings.DEFAULT_SETTINGS).toEqual({ graphicsQuality: 'auto', sceneryBannerDismissed: false });
+  it('defaults to automatic quality, the banner showing, aviation units and the C172S, assisted', () => {
+    expect(settings.DEFAULT_SETTINGS).toEqual({
+      graphicsQuality: 'auto',
+      sceneryBannerDismissed: false,
+      units: 'aviation',
+      aircraft: 'c172s',
+      handlingMode: 'assisted',
+      invertPitch: false,
+      keyBindings: {},
+      showDebug: false,
+    });
   });
 
   it('yields the defaults for missing, empty or corrupt data', () => {
@@ -48,7 +57,17 @@ describe('settings parsing', () => {
   });
 
   it('reads back what it wrote', () => {
-    const saved = { graphicsQuality: 'ultra', sceneryBannerDismissed: true } as const;
+    const saved = {
+      ...settings.DEFAULT_SETTINGS,
+      graphicsQuality: 'ultra',
+      sceneryBannerDismissed: true,
+      units: 'metric',
+      aircraft: 'a320neo',
+      handlingMode: 'realistic',
+      invertPitch: true,
+      keyBindings: { gear: ['KeyL'], pitchUp: ['ArrowDown', 'KeyS'] },
+      showDebug: true,
+    } as const;
     const raw = settings.serialiseSettings(saved);
     expect(JSON.parse(raw)).toEqual({ version: settings.SETTINGS_VERSION, settings: saved });
     expect(settings.parseStoredSettings(raw)).toEqual(saved);
@@ -59,15 +78,43 @@ describe('settings parsing', () => {
       version: 1,
       settings: { graphicsQuality: 'ludicrous', sceneryBannerDismissed: true },
     });
-    expect(settings.parseStoredSettings(raw)).toEqual({ graphicsQuality: 'auto', sceneryBannerDismissed: true });
+    expect(settings.parseStoredSettings(raw)).toEqual({
+      ...settings.DEFAULT_SETTINGS,
+      graphicsQuality: 'auto',
+      sceneryBannerDismissed: true,
+    });
 
     const wrongType = JSON.stringify({ version: 1, settings: { graphicsQuality: 'low', sceneryBannerDismissed: 'yes' } });
-    expect(settings.parseStoredSettings(wrongType)).toEqual({ graphicsQuality: 'low', sceneryBannerDismissed: false });
+    expect(settings.parseStoredSettings(wrongType)).toEqual({
+      ...settings.DEFAULT_SETTINGS,
+      graphicsQuality: 'low',
+      sceneryBannerDismissed: false,
+    });
   });
 
   it('fills in fields an older save does not have and drops fields it does not know', () => {
     const raw = JSON.stringify({ version: 0, settings: { graphicsQuality: 'medium', retired: 123 } });
-    expect(settings.parseStoredSettings(raw)).toEqual({ graphicsQuality: 'medium', sceneryBannerDismissed: false });
+    expect(settings.parseStoredSettings(raw)).toEqual({
+      ...settings.DEFAULT_SETTINGS,
+      graphicsQuality: 'medium',
+      sceneryBannerDismissed: false,
+    });
+  });
+
+  it('cleans stored key bindings: unknown actions, malformed codes and duplicates are dropped', () => {
+    const raw = JSON.stringify({
+      version: 1,
+      settings: {
+        keyBindings: { gear: ['KeyL', 'KeyL', 'bad code!', 7], fly: ['KeyZ'], brake: [] },
+        aircraft: 'concorde',
+        units: 'metric',
+      },
+    });
+    expect(settings.parseStoredSettings(raw)).toEqual({
+      ...settings.DEFAULT_SETTINGS,
+      units: 'metric',
+      keyBindings: { gear: ['KeyL'], brake: [] },
+    });
   });
 
   it('does not trust a save written by a newer build', () => {
@@ -95,6 +142,7 @@ describe('settings store', () => {
     });
     settings.hydrateSettings(storage);
     expect(settings.settingsStore.getState()).toEqual({
+      ...settings.DEFAULT_SETTINGS,
       graphicsQuality: 'low',
       sceneryBannerDismissed: true,
       hydrated: true,
@@ -110,7 +158,7 @@ describe('settings store', () => {
     expect(settings.settingsStore.getState().graphicsQuality).toBe('high');
     expect(JSON.parse(storage.data.get(settings.SETTINGS_STORAGE_KEY) ?? '')).toEqual({
       version: settings.SETTINGS_VERSION,
-      settings: { graphicsQuality: 'high', sceneryBannerDismissed: false },
+      settings: { ...settings.DEFAULT_SETTINGS, graphicsQuality: 'high' },
     });
 
     // A later session reads the same values back.

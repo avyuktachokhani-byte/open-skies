@@ -23,7 +23,9 @@
  *   - A layer that throws or rejects is logged once, disposed and left out; the world goes on.
  */
 import type { E2EFlags } from '@/lib/config';
+import { BuildingsLayer } from './buildings/BuildingsLayer';
 import type { GroundProbe } from './ground';
+import { LandmarksLayer } from './landmarks/LandmarksLayer';
 import type { WorldMode } from './modes';
 import type { QualityManager } from './qualityApplier';
 import type { TerrainFocus, TerrainStore } from './terrain/TerrainStore';
@@ -194,4 +196,7 @@ export class WorldLayerHost {
  * THE REGISTRY. Each scenery engineer appends exactly one factory here (see the file header).
  * Order is start order; layers must not depend on each other.
  */
-export const WORLD_LAYERS: readonly WorldLayerFactory[] = [];
+export const WORLD_LAYERS: readonly WorldLayerFactory[] = [
+  () => new BuildingsLayer(),
+  () => new LandmarksLayer(),
+];

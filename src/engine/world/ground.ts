@@ -122,15 +122,19 @@ export class GroundProbe {
    * Nearest intersection of a ray with the terrain and every source.
    * @param dirEcef direction (need not be normalised; must not be zero).
    * @param maxDistM hits farther than this are ignored.
+   * @param includeTerrain false casts against the pluggable sources only (buildings, landmarks,
+   *        fixture solids). The flight system uses that for its airframe sweeps: terrain is a
+   *        height field it checks by sampling, and a wheel resting on the ground must not count
+   *        as "inside" it.
    */
-  raycast(originEcef: Vec3, dirEcef: Vec3, maxDistM: number): RaycastHit | null {
+  raycast(originEcef: Vec3, dirEcef: Vec3, maxDistM: number, includeTerrain = true): RaycastHit | null {
     const length = Math.hypot(dirEcef[0], dirEcef[1], dirEcef[2]);
     if (!(length > 0) || !Number.isFinite(length) || !(maxDistM >= 0)) {
       return null;
     }
     const direction: Vec3 = [dirEcef[0] / length, dirEcef[1] / length, dirEcef[2] / length];
 
-    let best = this.terrain.raycast(originEcef, direction, maxDistM);
+    let best = includeTerrain ? this.terrain.raycast(originEcef, direction, maxDistM) : null;
     for (let i = 0; i < this.sources.length; i += 1) {
       const source = this.sources[i];
       let hit: RaycastHit | null;

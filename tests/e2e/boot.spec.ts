@@ -14,6 +14,7 @@ import {
 
 const TERRAIN_HOST = 's3.amazonaws.com';
 const IMAGERY_HOST = 'tiles.maps.eox.at';
+const BUILDINGS_HOST = 'tiles.openfreemap.org';
 const NO_PROBLEMS = { consoleErrors: [], pageErrors: [], badResponses: [] };
 
 /** A real terrarium tile (the Dead Sea surface: every pixel is -412 m) used to stand in for the terrain server. */
@@ -124,7 +125,10 @@ test.describe('fixture world (no network)', () => {
     await page.waitForFunction(() => window.__openSkies?.worldMode === 'open', undefined, { timeout: 120_000 });
 
     const origin = fixturePointDeg(0, 0);
-    expect(await page.evaluate(({ latDeg, lonDeg }) => window.__openSkies?.ground.sampleHeight(latDeg, lonDeg), origin)).toBeNull();
+    // Nothing is known about ground that has not been loaded. (The aircraft starts at the
+    // origin, so the area around it is already being loaded: ask about a point far away.)
+    const unloaded = fixturePointDeg(0, 150_000);
+    expect(await page.evaluate(({ latDeg, lonDeg }) => window.__openSkies?.ground.sampleHeight(latDeg, lonDeg), unloaded)).toBeNull();
     expect(
       await page.evaluate(({ latDeg, lonDeg }) => window.__openSkies?.ground.ensureLoaded(latDeg, lonDeg, 4000), origin),
     ).toBe(true);
@@ -391,6 +395,8 @@ test.describe('failover', () => {
       return terrainUp ? fulfilTerrain(route) : route.abort();
     });
     await page.route(`https://${IMAGERY_HOST}/**`, fulfilImagery);
+    // The buildings layer is not under test here; keep the run independent of the internet.
+    await page.route(`https://${BUILDINGS_HOST}/**`, (route) => route.abort());
 
     await page.goto('/?e2e=1&world=open');
     await waitUntilReady(page);
@@ -445,6 +451,7 @@ test.describe('failover', () => {
       imageryRequests += 1;
       return route.fulfill({ status: 503, headers: CORS, body: 'unavailable' });
     });
+    await page.route(`https://${BUILDINGS_HOST}/**`, (route) => route.abort());
 
     await page.goto('/?e2e=1&world=open');
     await page.waitForFunction(() => window.__openSkies?.worldNotice !== null && window.__openSkies?.worldNotice !== undefined, undefined, {
@@ -470,7 +477,9 @@ test.describe('failover', () => {
     expect(watch.problems.pageErrors).toEqual([]);
     // The browser logs each 503 itself; nothing else may be logged as an error.
     expect(
-      watch.problems.consoleErrors.filter((text) => !/^Failed to load resource: the server responded with a status of 503/.test(text)),
+      watch.problems.consoleErrors.filter(
+        (text) => !/^Failed to load resource: the server responded with a status of 503/.test(text) && !isBlockedRequestNoise(text),
+      ),
     ).toEqual([]);
   });
 });

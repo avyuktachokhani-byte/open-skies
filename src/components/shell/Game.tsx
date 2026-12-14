@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Engine } from '@/engine/Engine';
 import { detectWebGL, type WebGLSupport } from '@/lib/webgl';
-import { hydrateSettings, settingsStore, useSettingsStore } from '@/state/settingsStore';
+import { hydrateSettings, settingsStore } from '@/state/settingsStore';
 import { useWorldStore, worldStore } from '@/state/worldStore';
 import { EngineContext } from './EngineContext';
 import { FatalError } from './FatalError';
@@ -71,11 +71,28 @@ function GameSession({ onRetry, children }: GameSessionProps) {
   const [engine, setEngine] = useState<Engine | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
   const fatalError = useWorldStore((state) => state.fatalError);
-  const graphicsQuality = useSettingsStore((state) => state.graphicsQuality);
 
   useEffect(() => {
     hydrateSettings();
   }, []);
+
+  // Publishes the attribution line's size as CSS variables (--credits-width / --credits-height)
+  // so that in-flight UI can keep clear of it however many lines it wraps to.
+  useEffect(() => {
+    const root = rootRef.current;
+    const credits = creditsRef.current;
+    if (!root || !credits || typeof ResizeObserver === 'undefined') {
+      return undefined;
+    }
+    const publish = () => {
+      root.style.setProperty('--credits-width', `${Math.ceil(credits.offsetWidth)}px`);
+      root.style.setProperty('--credits-height', `${Math.ceil(credits.offsetHeight)}px`);
+    };
+    const observer = new ResizeObserver(publish);
+    observer.observe(credits);
+    publish();
+    return () => observer.disconnect();
+  }, [canBoot]);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -92,17 +109,20 @@ function GameSession({ onRetry, children }: GameSessionProps) {
     const boot = async () => {
       // Cesium must never be imported during server rendering, so the engine and everything
       // that touches it are loaded here, in the browser, as a separate chunk.
-      const [{ Engine: EngineClass }, { registerGameSystems }] = await Promise.all([
-        import('@/engine/Engine'),
-        import('./systems'),
-      ]);
+      const { Engine: EngineClass } = await import('@/engine/Engine');
       abort.signal.throwIfAborted();
+      const settings = settingsStore.getState();
       running = await EngineClass.create({
         container: viewport,
         creditContainer: credits,
         creditViewport: root,
-        quality: settingsStore.getState().graphicsQuality,
-        setup: registerGameSystems,
+        settings: {
+          graphicsQuality: settings.graphicsQuality,
+          aircraft: settings.aircraft,
+          handlingMode: settings.handlingMode,
+          invertPitch: settings.invertPitch,
+          keyBindings: settings.keyBindings,
+        },
         signal: abort.signal,
       });
       setEngine(running);
@@ -122,9 +142,21 @@ function GameSession({ onRetry, children }: GameSessionProps) {
     };
   }, [canBoot]);
 
+  // Settings changed while flying (settings screen, debug key) reach the engine at once.
   useEffect(() => {
-    engine?.world.quality.setChoice(graphicsQuality);
-  }, [engine, graphicsQuality]);
+    if (engine === null) {
+      return undefined;
+    }
+    return settingsStore.subscribe((state, previous) => {
+      engine.applySettings({
+        graphicsQuality: state.graphicsQuality !== previous.graphicsQuality ? state.graphicsQuality : undefined,
+        aircraft: state.aircraft !== previous.aircraft ? state.aircraft : undefined,
+        handlingMode: state.handlingMode !== previous.handlingMode ? state.handlingMode : undefined,
+        invertPitch: state.invertPitch !== previous.invertPitch ? state.invertPitch : undefined,
+        keyBindings: state.keyBindings !== previous.keyBindings ? state.keyBindings : undefined,
+      });
+    });
+  }, [engine]);
 
   if (support !== null && !support.available) {
     return <WebGLUnavailable onRetry={onRetry} />;
