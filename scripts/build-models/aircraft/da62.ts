@@ -210,7 +210,9 @@ export function buildDa62(): AircraftBuild {
     buildGearLeg({ pivot: nosePivot, contact: noseContact, wheelRadius: 0.18, wheelWidth: 0.127, wheels: 1, strutRadius: 0.035 }),
   );
   const mainContact = b.gearContact('mainL');
-  const mainPivot: V3 = [mainContact[0], wingHeight(mainContact[0]), mainContact[2]];
+  // The leg swings inboard and the wheel stows flat inside the wing root. The wing is only just
+  // thick enough: 87.5 deg and a pivot 1 cm below the chord line centre the wheel in it.
+  const mainPivot: V3 = [mainContact[0], wingHeight(mainContact[0]) - 0.01, mainContact[2]];
   const mainLeg = buildGearLeg({
     pivot: mainPivot,
     contact: mainContact,
@@ -219,7 +221,7 @@ export function buildDa62(): AircraftBuild {
     wheels: 1,
     strutRadius: 0.04,
   });
-  b.addGear('mainL', mainPivot, [0, 0, -1], 90, mainLeg);
-  b.addGear('mainR', [-mainPivot[0], mainPivot[1], mainPivot[2]], [0, 0, 1], 90, mirrorParts(mainLeg));
+  b.addGear('mainL', mainPivot, [0, 0, -1], 87.5, mainLeg);
+  b.addGear('mainR', [-mainPivot[0], mainPivot[1], mainPivot[2]], [0, 0, 1], 87.5, mirrorParts(mainLeg));
   return b;
 }

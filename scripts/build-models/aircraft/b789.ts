@@ -12,7 +12,10 @@
  *    against the 360.5 m2 reference area.
  * The wing is drawn with a parabolic upward bend ("flex") that ends at the tip height of the
  * data file. Simplifications: no chevrons on the nacelles, four-pane windshield drawn as two
- * panes per side, no gear doors.
+ * panes per side, no gear doors, no slats, no flaperon between the inboard and outboard flaps.
+ * Not sourced, chosen so that the model is self-consistent: the belly-fairing width and shape
+ * and the inboard flap chord (`fairingWidth`, `flapHinge`) are set so that the retracted main
+ * gear - leg in the wing ahead of the flap, wheels in the fairing - is fully enclosed.
  */
 
 import { buildAirliner } from './airliner';
@@ -32,7 +35,8 @@ export function buildB789(): AircraftBuild {
       noseWidth: [0, 0.17, 0.37, 0.6, 0.82, 0.945, 0.99, 1],
       tailStart: 44.0,
       tailEndRadius: 0.3,
-      fairing: [18.3, 36.8],
+      fairing: [18.3, 38.6],
+      fairingWidth: 1.1,
     },
     cockpit: {
       panes: [
@@ -80,6 +84,7 @@ export function buildB789(): AircraftBuild {
         endChord: 0.35,
       },
       flapEndY: 19.8,
+      flapHinge: [0.885, 0.74],
       aileron: [20.6, 25.6],
       spoiler: [10.3, 19.5],
     },
@@ -88,7 +93,7 @@ export function buildB789(): AircraftBuild {
     engine: { cowlLength: 4.6, coreLength: 1.3, plugLength: 1.2 },
     gear: {
       nose: { wheelRadius: 0.51, wheelWidth: 0.4, twinSpacing: 0.78, pivotHeight: -1.55, retractDeg: 108 },
-      main: { wheelRadius: 0.685, wheelWidth: 0.53, wheels: 4, twinSpacing: 1.52, bogieSpacing: 1.5, pivotHeight: -1.15, retractDeg: 96 },
+      main: { wheelRadius: 0.685, wheelWidth: 0.53, wheels: 4, twinSpacing: 1.52, bogieSpacing: 1.5, retractDeg: 85.5 },
     },
     ranges: { aileron: [-25, 25], elevator: [-30, 20], rudder: [-27, 27], spoiler: [0, 50] },
   });

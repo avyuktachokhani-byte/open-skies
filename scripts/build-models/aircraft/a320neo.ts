@@ -12,6 +12,10 @@
  *    commonly quoted A320 planform; chords were sized so the trapezoid area is ~122 m2.
  * Gear contact points, engine intake centres, nacelle radius, wing / tailplane / fin tips, nose
  * and tail points come from src/sim/aircraft/data/a320neo.ts.
+ * Not sourced, chosen so that the model is self-consistent: the belly-fairing width and shape
+ * and the inboard flap chord (`fairingWidth`, `flapHinge`) are set so that the retracted main
+ * gear - leg in the wing ahead of the flap, wheels in the fairing - is fully enclosed.
+ * Simplifications: no gear doors, no slats.
  */
 
 import { buildAirliner } from './airliner';
@@ -32,6 +36,7 @@ export function buildA320neo(): AircraftBuild {
       tailStart: 25.6,
       tailEndRadius: 0.22,
       fairing: [10.9, 21.6],
+      fairingWidth: 1.16,
     },
     cockpit: {
       panes: [
@@ -81,6 +86,7 @@ export function buildA320neo(): AircraftBuild {
         endChord: 0.55,
       },
       flapEndY: 13.3,
+      flapHinge: [0.837, 0.74],
       aileron: [13.6, 16.5],
       spoiler: [6.7, 13.1],
     },
@@ -90,7 +96,7 @@ export function buildA320neo(): AircraftBuild {
     gear: {
       // Tyres: nose 30x8.8R15 (0.76 m), main 46x17R20 (1.17 m) - Airbus A320 AC, section 2-4.
       nose: { wheelRadius: 0.38, wheelWidth: 0.22, twinSpacing: 0.5, pivotHeight: -1.05, retractDeg: 100 },
-      main: { wheelRadius: 0.585, wheelWidth: 0.43, wheels: 2, twinSpacing: 0.93, bogieSpacing: 0, pivotHeight: -0.62, retractDeg: 94 },
+      main: { wheelRadius: 0.585, wheelWidth: 0.43, wheels: 2, twinSpacing: 0.93, bogieSpacing: 0, retractDeg: 83 },
     },
     ranges: { aileron: [-25, 25], elevator: [-30, 17], rudder: [-25, 25], spoiler: [0, 50] },
   });

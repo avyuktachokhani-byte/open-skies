@@ -3,7 +3,18 @@ import { join } from 'node:path';
 import { AIRCRAFT_MODELS } from '@/data/modelManifest';
 import { AIRCRAFT_DATA, AIRCRAFT_DIMENSIONS } from '@/sim/aircraft/data';
 import { AIRCRAFT_IDS, type AircraftId, type Vec3 } from '@/sim/types';
-import { auditOrientation, bounds, distanceToMesh, loadModel, outwardFraction, subtree, type LoadedModel } from './helpers';
+import {
+  auditOrientation,
+  bounds,
+  distanceToMesh,
+  insideSolid,
+  loadModel,
+  outwardFraction,
+  rotateAbout,
+  sampleSurface,
+  subtree,
+  type LoadedModel,
+} from './helpers';
 
 const MAX_TRIANGLES = 40_000;
 const MAX_BYTES = 1_200_000;
@@ -157,6 +168,28 @@ describe.each(AIRCRAFT_IDS.map((id) => [id] as const))('aircraft model %s', (id)
       else expect(leg.retractAngleDeg).toBeGreaterThan(60);
     }
     expect(manifest.gear.map((g) => g.id).sort()).toEqual(['mainL', 'mainR', 'nose']);
+  });
+
+  it.runIf(data.geometry.gearRetractable)('hides the retracted gear inside the airframe', () => {
+    const m = model();
+    // The airframe without the gear, and without the flaps: they travel, so the fixed
+    // structure alone has to cover the stowed legs.
+    const moving = new Set(manifest.gear.map((g) => g.node));
+    const airframe: number[] = [];
+    for (const [name, node] of m.nodes) {
+      if (moving.has(name) || name.startsWith('flap')) continue;
+      for (const v of node.triangles) airframe.push(v);
+    }
+    const solid = new Float32Array(airframe);
+    for (const leg of manifest.gear) {
+      const stowed = rotateAbout(subtree(m, leg.node), leg.pivot, leg.retractAxis, leg.retractAngleDeg);
+      let worst = 0;
+      for (const p of sampleSurface(stowed, 0.2)) {
+        if (!insideSolid(solid, p)) worst = Math.max(worst, distanceToMesh(solid, p));
+      }
+      // Nothing of the stowed leg shows more than 4 cm proud of the skin.
+      expect(worst, `${leg.node} protrusion`).toBeLessThan(0.04);
+    }
   });
 
   it('puts the wing tips on the hull points of the data file (within 0.3 m)', () => {

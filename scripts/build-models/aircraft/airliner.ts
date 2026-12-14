@@ -10,7 +10,7 @@
 import { clusterStart, linspace, pchip, uniqueSorted } from '../lib/curve';
 import { ellipsoid } from '../lib/primitives';
 import { Soup } from '../lib/soup';
-import { DEG, type V3 } from '../lib/vec';
+import { DEG, mix, type V3 } from '../lib/vec';
 import { AircraftBuild } from './common';
 import { buildFuselage, fuselagePatch, fuselageWindow, mergeParts, mirrorParts, type FuselageShape } from './parts/fuselage';
 import { buildGearLeg } from './parts/gear';
@@ -49,6 +49,11 @@ export interface AirlinerParams {
     tailEndRadius: number;
     /** Belly-fairing stations [front, back]. */
     fairing: [number, number];
+    /**
+     * Greatest half-width of the belly fairing as a multiple of the fuselage half-width. The
+     * fairing houses the retracted main wheels, so it bulges out past the fuselage sides.
+     */
+    fairingWidth: number;
   };
   cockpit: { panes: NosePatch[]; mask: NosePatch[] };
   cabinWindows: {
@@ -80,6 +85,12 @@ export interface AirlinerParams {
     tc: [number, number, number];
     tip: TipDevice;
     flapEndY: number;
+    /**
+     * Flap hinge line as a chord fraction: at the inboard end of the inboard flap, and from the
+     * kink outboard. The inboard value keeps the hinge aft of the main-gear leg, which stows
+     * in the wing just ahead of the flap.
+     */
+    flapHinge: [number, number];
     aileron: [number, number];
     spoiler: [number, number];
   };
@@ -88,15 +99,12 @@ export interface AirlinerParams {
   engine: { cowlLength: number; coreLength: number; plugLength: number };
   gear: {
     nose: { wheelRadius: number; wheelWidth: number; twinSpacing: number; pivotHeight: number; retractDeg: number };
-    main: {
-      wheelRadius: number;
-      wheelWidth: number;
-      wheels: 2 | 4;
-      twinSpacing: number;
-      bogieSpacing: number;
-      pivotHeight: number;
-      retractDeg: number;
-    };
+    /**
+     * The main-leg pivot sits in the middle of the wing section above the contact point. The
+     * leg swings inboard by `retractDeg`, chosen so that the stowed leg stays inside the wing
+     * and the wheels inside the belly fairing (tests/unit/models checks both).
+     */
+    main: { wheelRadius: number; wheelWidth: number; wheels: 2 | 4; twinSpacing: number; bogieSpacing: number; retractDeg: number };
   };
   ranges: { aileron: [number, number]; elevator: [number, number]; rudder: [number, number]; spoiler: [number, number] };
 }
@@ -171,8 +179,9 @@ export function buildAirliner(p: AirlinerParams): AircraftBuild {
   const fairingShape: FuselageShape = {
     top: () => centreY - 0.2,
     bottom: (z) => keelY + 0.12 - (f.fairingDepth + 0.12) * bulge((st(z) - f.fairing[0]) / fairingLength),
-    halfWidth: (z) => halfW * (0.55 + 0.47 * bulge((st(z) - f.fairing[0]) / fairingLength)),
-    nBottom: () => 3.2,
+    halfWidth: (z) => halfW * (0.55 + (f.fairingWidth - 0.55) * bulge((st(z) - f.fairing[0]) / fairingLength)),
+    nTop: () => 2.6,
+    nBottom: () => 4.5,
     widest: () => 0.62,
   };
   const fairing = buildFuselage(
@@ -256,8 +265,8 @@ export function buildAirliner(p: AirlinerParams): AircraftBuild {
     leMaterial: 'metal',
     leFraction: 0.045,
     devices: [
-      { node: 'flap_l', from: flapStart, to: wg.kinkY, hinge: 0.74, drop: 0.07 },
-      { node: 'flap_l_2', from: wg.kinkY, to: wg.flapEndY, hinge: 0.74, drop: 0.07 },
+      { node: 'flap_l', from: flapStart, to: wg.kinkY, hinge: wg.flapHinge[1], hingeFrom: wg.flapHinge[0], drop: 0.07 },
+      { node: 'flap_l_2', from: wg.kinkY, to: wg.flapEndY, hinge: wg.flapHinge[1], drop: 0.07 },
       { node: 'aileron_l', from: wg.aileron[0], to: wg.aileron[1], hinge: 0.76 },
     ],
     spoilers: [{ node: 'spoiler_l', from: wg.spoiler[0], to: wg.spoiler[1], c0: 0.6, c1: 0.735, lift: 0.02 }],
@@ -361,7 +370,11 @@ export function buildAirliner(p: AirlinerParams): AircraftBuild {
     }),
   );
   const mainContact = b.gearContact('mainL');
-  const mainPivot: V3 = [mainContact[0], g.main.pivotHeight, mainContact[2]];
+  // The pivot is inside the wing section above the contact point, a little below mid-thickness
+  // (the stowed leg runs inboard, where the upper surface drops away with the dihedral).
+  const gearChord = (wingLeZ(mainContact[0]) - mainContact[2]) / wingChord(mainContact[0]);
+  const pivotHeight = mix(wing.point(mainContact[0], gearChord, -1)[1], wing.point(mainContact[0], gearChord, 1)[1], 0.36);
+  const mainPivot: V3 = [mainContact[0], pivotHeight, mainContact[2]];
   const mainLeg = buildGearLeg({
     pivot: mainPivot,
     contact: mainContact,
@@ -370,7 +383,7 @@ export function buildAirliner(p: AirlinerParams): AircraftBuild {
     wheels: g.main.wheels,
     twinSpacing: g.main.twinSpacing,
     bogieSpacing: g.main.bogieSpacing,
-    strutRadius: g.main.wheelRadius * 0.26,
+    strutRadius: g.main.wheelRadius * 0.21,
   });
   b.addGear('mainL', mainPivot, [0, 0, -1], g.main.retractDeg, mainLeg);
   b.addGear('mainR', [-mainPivot[0], mainPivot[1], mainPivot[2]], [0, 0, 1], g.main.retractDeg, mirrorParts(mainLeg));

@@ -113,7 +113,7 @@ export const AIRCRAFT_MODELS: Record<AircraftId, AircraftModelManifest> = {
   da62: {
     url: '/models/da62.glb',
     triangles: 9128,
-    bytes: 227984,
+    bytes: 227992,
     boundingRadiusM: 7.4,
     boundsMin: [-7.296, -1.146, -6.2],
     boundsMax: [7.296, 1.87, 2.97],
@@ -124,8 +124,8 @@ export const AIRCRAFT_MODELS: Record<AircraftId, AircraftModelManifest> = {
     gearRetractable: true,
     gear: [
       { node: 'gear_nose', id: 'nose', pivot: [0, -0.36, 1.67], retractAxis: [-1, 0, 0], retractAngleDeg: 108 },
-      { node: 'gear_main_l', id: 'mainL', pivot: [1.475, -0.1865, -0.24], retractAxis: [0, 0, -1], retractAngleDeg: 90 },
-      { node: 'gear_main_r', id: 'mainR', pivot: [-1.475, -0.1865, -0.24], retractAxis: [0, 0, 1], retractAngleDeg: 90 },
+      { node: 'gear_main_l', id: 'mainL', pivot: [1.475, -0.1965, -0.24], retractAxis: [0, 0, -1], retractAngleDeg: 87.5 },
+      { node: 'gear_main_r', id: 'mainR', pivot: [-1.475, -0.1965, -0.24], retractAxis: [0, 0, 1], retractAngleDeg: 87.5 },
     ],
     flaps: [
       { node: 'flap_l', pivot: [1.0503, -0.2305, -0.7421], axis: [-0.99299, -0.10532, -0.05361], minDeg: 0, maxDeg: 42 },
@@ -147,7 +147,7 @@ export const AIRCRAFT_MODELS: Record<AircraftId, AircraftModelManifest> = {
   a320neo: {
     url: '/models/a320neo.glb',
     triangles: 15036,
-    bytes: 357300,
+    bytes: 357336,
     boundingRadiusM: 22.69,
     boundsMin: [-17.92, -3.548, -21.27],
     boundsMax: [17.92, 8.525, 16.3],
@@ -155,13 +155,13 @@ export const AIRCRAFT_MODELS: Record<AircraftId, AircraftModelManifest> = {
     gearRetractable: true,
     gear: [
       { node: 'gear_nose', id: 'nose', pivot: [0, -1.05, 11.23], retractAxis: [-1, 0, 0], retractAngleDeg: 100 },
-      { node: 'gear_main_l', id: 'mainL', pivot: [3.795, -0.62, -1.41], retractAxis: [0, 0, -1], retractAngleDeg: 94 },
-      { node: 'gear_main_r', id: 'mainR', pivot: [-3.795, -0.62, -1.41], retractAxis: [0, 0, 1], retractAngleDeg: 94 },
+      { node: 'gear_main_l', id: 'mainL', pivot: [3.795, -0.626, -1.41], retractAxis: [0, 0, -1], retractAngleDeg: 83 },
+      { node: 'gear_main_r', id: 'mainR', pivot: [-3.795, -0.626, -1.41], retractAxis: [0, 0, 1], retractAngleDeg: 83 },
     ],
     flaps: [
-      { node: 'flap_l', pivot: [4.3436, -0.866, -1.3823], axis: [-0.98069, -0.13578, 0.14074], minDeg: 0, maxDeg: 40 },
+      { node: 'flap_l', pivot: [4.3455, -0.8901, -1.669], axis: [-0.98889, -0.14851, 0.0055], minDeg: 0, maxDeg: 40 },
       { node: 'flap_l_2', pivot: [9.8658, -0.19, -2.9165], axis: [-0.93597, -0.10552, 0.33589], minDeg: 0, maxDeg: 40 },
-      { node: 'flap_r', pivot: [-4.3436, -0.866, -1.3823], axis: [-0.98069, 0.13578, -0.14074], minDeg: 0, maxDeg: 40 },
+      { node: 'flap_r', pivot: [-4.3455, -0.8901, -1.669], axis: [-0.98889, 0.14851, -0.0055], minDeg: 0, maxDeg: 40 },
       { node: 'flap_r_2', pivot: [-9.8658, -0.19, -2.9165], axis: [-0.93597, 0.10552, -0.33589], minDeg: 0, maxDeg: 40 },
     ],
     ailerons: [
@@ -181,7 +181,7 @@ export const AIRCRAFT_MODELS: Record<AircraftId, AircraftModelManifest> = {
   b789: {
     url: '/models/b789.glb',
     triangles: 18652,
-    bytes: 437108,
+    bytes: 437128,
     boundingRadiusM: 35.62,
     boundsMin: [-30.062, -4.607, -33.46],
     boundsMax: [30.062, 12.359, 29.35],
@@ -189,13 +189,13 @@ export const AIRCRAFT_MODELS: Record<AircraftId, AircraftModelManifest> = {
     gearRetractable: true,
     gear: [
       { node: 'gear_nose', id: 'nose', pivot: [0, -1.55, 23.94], retractAxis: [-1, 0, 0], retractAngleDeg: 108 },
-      { node: 'gear_main_l', id: 'mainL', pivot: [4.9, -1.15, -1.89], retractAxis: [0, 0, -1], retractAngleDeg: 96 },
-      { node: 'gear_main_r', id: 'mainR', pivot: [-4.9, -1.15, -1.89], retractAxis: [0, 0, 1], retractAngleDeg: 96 },
+      { node: 'gear_main_l', id: 'mainL', pivot: [4.9, -1.0704, -1.89], retractAxis: [0, 0, -1], retractAngleDeg: 85.5 },
+      { node: 'gear_main_r', id: 'mainR', pivot: [-4.9, -1.0704, -1.89], retractAxis: [0, 0, 1], retractAngleDeg: 85.5 },
     ],
     flaps: [
-      { node: 'flap_l', pivot: [6.5845, -1.3459, -1.6482], axis: [-0.94319, -0.15509, 0.29382], minDeg: 0, maxDeg: 30 },
+      { node: 'flap_l', pivot: [6.5906, -1.4112, -2.3921], axis: [-0.97958, -0.1804, 0.08875], minDeg: 0, maxDeg: 30 },
       { node: 'flap_l_2', pivot: [14.891, 0.0585, -5.3216], axis: [-0.87307, -0.15038, 0.46382], minDeg: 0, maxDeg: 30 },
-      { node: 'flap_r', pivot: [-6.5845, -1.3459, -1.6482], axis: [-0.94319, 0.15509, -0.29382], minDeg: 0, maxDeg: 30 },
+      { node: 'flap_r', pivot: [-6.5906, -1.4112, -2.3921], axis: [-0.97958, 0.1804, -0.08875], minDeg: 0, maxDeg: 30 },
       { node: 'flap_r_2', pivot: [-14.891, 0.0585, -5.3216], axis: [-0.87307, 0.15038, -0.46382], minDeg: 0, maxDeg: 30 },
     ],
     ailerons: [
@@ -214,8 +214,8 @@ export const AIRCRAFT_MODELS: Record<AircraftId, AircraftModelManifest> = {
   },
   a359: {
     url: '/models/a359.glb',
-    triangles: 19556,
-    bytes: 458332,
+    triangles: 19548,
+    bytes: 457996,
     boundingRadiusM: 37.72,
     boundsMin: [-32.389, -5.1, -36.05],
     boundsMax: [32.389, 12.31, 30.75],
@@ -223,14 +223,14 @@ export const AIRCRAFT_MODELS: Record<AircraftId, AircraftModelManifest> = {
     gearRetractable: true,
     gear: [
       { node: 'gear_nose', id: 'nose', pivot: [0, -1.85, 26.12], retractAxis: [-1, 0, 0], retractAngleDeg: 115 },
-      { node: 'gear_main_l', id: 'mainL', pivot: [5.3, -1.4, -2.54], retractAxis: [0, 0, -1], retractAngleDeg: 96 },
-      { node: 'gear_main_r', id: 'mainR', pivot: [-5.3, -1.4, -2.54], retractAxis: [0, 0, 1], retractAngleDeg: 96 },
+      { node: 'gear_main_l', id: 'mainL', pivot: [5.3, -1.497, -2.54], retractAxis: [0, 0, -1], retractAngleDeg: 89 },
+      { node: 'gear_main_r', id: 'mainR', pivot: [-5.3, -1.497, -2.54], retractAxis: [0, 0, 1], retractAngleDeg: 89 },
     ],
     flaps: [
-      { node: 'flap_l', pivot: [6.4633, -1.9253, -1.9416], axis: [-0.96121, -0.12758, 0.24455], minDeg: 0, maxDeg: 37 },
-      { node: 'flap_l_2', pivot: [15.6273, -0.8716, -5.8666], axis: [-0.88322, -0.09326, 0.4596], minDeg: 0, maxDeg: 37 },
-      { node: 'flap_r', pivot: [-6.4633, -1.9253, -1.9416], axis: [-0.96121, 0.12758, -0.24455], minDeg: 0, maxDeg: 37 },
-      { node: 'flap_r_2', pivot: [-15.6273, -0.8716, -5.8666], axis: [-0.88322, 0.09326, -0.4596], minDeg: 0, maxDeg: 37 },
+      { node: 'flap_l', pivot: [6.4689, -2.0152, -2.9867], axis: [-0.988, -0.15343, 0.018], minDeg: 0, maxDeg: 37 },
+      { node: 'flap_l_2', pivot: [15.6282, -0.8837, -6.1039], axis: [-0.8866, -0.09464, 0.45276], minDeg: 0, maxDeg: 37 },
+      { node: 'flap_r', pivot: [-6.4689, -2.0152, -2.9867], axis: [-0.988, 0.15343, -0.018], minDeg: 0, maxDeg: 37 },
+      { node: 'flap_r_2', pivot: [-15.6282, -0.8837, -6.1039], axis: [-0.8866, 0.09464, -0.45276], minDeg: 0, maxDeg: 37 },
     ],
     ailerons: [
       { node: 'aileron_l', pivot: [25.391, 0.425, -11.0297], axis: [-0.88605, -0.08274, 0.45614], minDeg: -25, maxDeg: 25 },

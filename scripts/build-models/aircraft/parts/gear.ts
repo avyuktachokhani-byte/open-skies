@@ -75,7 +75,7 @@ export function buildGearLeg(spec: GearLegSpec): Map<string, Soup> {
   const axle: V3 = [spec.contact[0], spec.contact[1] + spec.wheelRadius, spec.contact[2]];
   // A single wheel sits in a fork: the strut stops above the tyre and two arms reach the axle.
   const strutEnd: V3 = spec.wheels === 1 ? add(axle, [0, spec.wheelRadius * 1.22, 0]) : axle;
-  const knee = lerp(spec.pivot, strutEnd, 0.58);
+  const knee = lerp(spec.pivot, strutEnd, 0.52);
   mergeParts(out, { paintWhite: cylinder(spec.pivot, knee, spec.strutRadius, { segments: 12 }) });
   mergeParts(out, { strut: cylinder(knee, strutEnd, spec.strutRadius * 0.62, { segments: 10 }) });
   if (spec.wheels === 1) {

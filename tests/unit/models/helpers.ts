@@ -329,3 +329,99 @@ export function distanceToMesh(tris: Float32Array, p: readonly [number, number, 
   }
   return best;
 }
+
+/**
+ * True when `p` lies inside at least one closed, outward-facing body of the mesh. Casts a ray
+ * down (slightly tilted, so it never runs along a grid-aligned edge) and sums the signed
+ * crossings: +1 where the ray leaves a body, -1 where it enters one. Unlike plain parity this
+ * stays correct where bodies overlap (a wing root inside the belly fairing inside the
+ * fuselage). The ray points down so that it stays clear of the open window sheets, which lie
+ * on the upper half of the fuselage.
+ */
+export function insideSolid(tris: Float32Array, p: readonly [number, number, number]): boolean {
+  const dx = 0.0137;
+  const dy = -0.9998;
+  const dz = 0.0113;
+  let crossings = 0;
+  for (let i = 0; i < tris.length; i += 9) {
+    const ax = tris[i];
+    const ay = tris[i + 1];
+    const az = tris[i + 2];
+    // A triangle entirely above the point cannot be hit by a downward ray.
+    if (ay > p[1] && tris[i + 4] > p[1] && tris[i + 7] > p[1]) continue;
+    const e1x = tris[i + 3] - ax;
+    const e1y = tris[i + 4] - ay;
+    const e1z = tris[i + 5] - az;
+    const e2x = tris[i + 6] - ax;
+    const e2y = tris[i + 7] - ay;
+    const e2z = tris[i + 8] - az;
+    // Moeller-Trumbore.
+    const px = dy * e2z - dz * e2y;
+    const py = dz * e2x - dx * e2z;
+    const pz = dx * e2y - dy * e2x;
+    const det = e1x * px + e1y * py + e1z * pz;
+    if (Math.abs(det) < 1e-12) continue;
+    const inv = 1 / det;
+    const tx = p[0] - ax;
+    const ty = p[1] - ay;
+    const tz = p[2] - az;
+    const u = (tx * px + ty * py + tz * pz) * inv;
+    if (u < 0 || u > 1) continue;
+    const qx = ty * e1z - tz * e1y;
+    const qy = tz * e1x - tx * e1z;
+    const qz = tx * e1y - ty * e1x;
+    const v = (dx * qx + dy * qy + dz * qz) * inv;
+    if (v < 0 || u + v > 1) continue;
+    if ((e2x * qx + e2y * qy + e2z * qz) * inv <= 1e-6) continue;
+    // det = -d . (e1 x e2): positive when the ray runs against the face normal, i.e. enters a body.
+    crossings += det > 0 ? -1 : 1;
+  }
+  return crossings >= 1;
+}
+
+/** Rotate points (xyz triples) by `deg` degrees about a unit `axis` through `pivot` (right-hand rule). */
+export function rotateAbout(
+  points: Float32Array,
+  pivot: readonly number[],
+  axis: readonly number[],
+  deg: number,
+): Float32Array {
+  const a = (deg * Math.PI) / 180;
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  const out = new Float32Array(points.length);
+  for (let i = 0; i < points.length; i += 3) {
+    const vx = points[i] - pivot[0];
+    const vy = points[i + 1] - pivot[1];
+    const vz = points[i + 2] - pivot[2];
+    const k = (axis[0] * vx + axis[1] * vy + axis[2] * vz) * (1 - c);
+    out[i] = pivot[0] + vx * c + (axis[1] * vz - axis[2] * vy) * s + axis[0] * k;
+    out[i + 1] = pivot[1] + vy * c + (axis[2] * vx - axis[0] * vz) * s + axis[1] * k;
+    out[i + 2] = pivot[2] + vz * c + (axis[0] * vy - axis[1] * vx) * s + axis[2] * k;
+  }
+  return out;
+}
+
+/** Points spread over every triangle (corners, edges and interior) no further than `spacing` apart. */
+export function sampleSurface(tris: Float32Array, spacing: number): [number, number, number][] {
+  const out: [number, number, number][] = [];
+  for (let i = 0; i < tris.length; i += 9) {
+    const longest = Math.max(
+      Math.hypot(tris[i + 3] - tris[i], tris[i + 4] - tris[i + 1], tris[i + 5] - tris[i + 2]),
+      Math.hypot(tris[i + 6] - tris[i], tris[i + 7] - tris[i + 1], tris[i + 8] - tris[i + 2]),
+    );
+    const div = Math.max(1, Math.ceil(longest / spacing));
+    for (let p = 0; p <= div; p++) {
+      for (let q = 0; q <= div - p; q++) {
+        const u = p / div;
+        const v = q / div;
+        out.push([
+          tris[i] + (tris[i + 3] - tris[i]) * u + (tris[i + 6] - tris[i]) * v,
+          tris[i + 1] + (tris[i + 4] - tris[i + 1]) * u + (tris[i + 7] - tris[i + 1]) * v,
+          tris[i + 2] + (tris[i + 5] - tris[i + 2]) * u + (tris[i + 8] - tris[i + 2]) * v,
+        ]);
+      }
+    }
+  }
+  return out;
+}

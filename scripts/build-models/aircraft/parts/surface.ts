@@ -33,8 +33,13 @@ export interface DeviceSpec {
   node: string;
   from: number;
   to: number;
-  /** Hinge line as a chord fraction. */
+  /** Hinge line as a chord fraction (at the `to` end when `hingeFrom` is given). */
   hinge: number;
+  /**
+   * Hinge chord fraction at the `from` end, when the hinge line is not a constant-percentage
+   * line (e.g. a constant-chord inboard flap on a tapered wing); linear in between.
+   */
+  hingeFrom?: number;
   /**
    * -1 (default): the rotation axis points from the outboard end of the hinge to the inboard
    * end, so a positive angle lowers the trailing edge of a left-hand surface. +1 reverses it
@@ -167,6 +172,34 @@ export function buildSurface(options: SurfaceOptions): BuiltSurface {
   const spoilers = options.spoilers ?? [];
   const grid = uniqueSorted([...(options.chordGrid ?? DEFAULT_CHORD_GRID), ...devices.map((d) => d.hinge)]);
   const n = grid.length - 1;
+  /** Local hinge chord fraction of a device at spanwise position s. */
+  const hingeAt = (d: DeviceSpec, s: number): number =>
+    d.hingeFrom === undefined ? d.hinge : mix(d.hingeFrom, d.hinge, Math.min(1, Math.max(0, (s - d.from) / (d.to - d.from))));
+  /**
+   * Chord fractions of the grid lines at spanwise position s. The grid line of a device with a
+   * varying hinge (`hingeFrom`) follows its hinge line; the lines either side of it are spread
+   * piecewise-linearly, so every section keeps the same number of grid lines.
+   */
+  const chordsAt = (s: number): number[] => {
+    const anchors: [number, number][] = [[0, 0]];
+    for (const d of devices) {
+      if (s < d.from - 1e-9 || s > d.to + 1e-9) continue;
+      const local = hingeAt(d, s);
+      const same = anchors.find((a) => Math.abs(a[0] - d.hinge) < 1e-9);
+      if (same && Math.abs(same[1] - local) > 1e-6) throw new Error(`devices disagree about the hinge line at s = ${s}`);
+      if (!same) anchors.push([d.hinge, local]);
+    }
+    if (anchors.every(([g, c]) => g === c)) return grid;
+    anchors.push([1, 1]);
+    anchors.sort((a, b) => a[0] - b[0]);
+    return grid.map((g) => {
+      let i = 0;
+      while (i < anchors.length - 2 && g > anchors[i + 1][0]) i++;
+      const [g0, c0] = anchors[i];
+      const [g1, c1] = anchors[i + 1];
+      return c0 + ((g - g0) / (g1 - g0)) * (c1 - c0);
+    });
+  };
   const indexOfChord = (c: number): number => grid.findIndex((g) => Math.abs(g - c) < 1e-6);
   const sMin = st[0].s;
   const sMax = st[st.length - 1].s;
@@ -177,8 +210,8 @@ export function buildSurface(options: SurfaceOptions): BuiltSurface {
   ]).filter((s) => s >= sMin - 1e-9 && s <= sMax + 1e-9);
 
   const sections = breaks.map(sectionAt);
-  const upper = sections.map((sec) => grid.map((c) => pointOn(sec, c, 1)));
-  const lower = sections.map((sec) => grid.map((c) => pointOn(sec, c, -1)));
+  const upper = sections.map((sec, b) => chordsAt(breaks[b]).map((c) => pointOn(sec, c, 1)));
+  const lower = sections.map((sec, b) => chordsAt(breaks[b]).map((c) => pointOn(sec, c, -1)));
 
   const fixed = new Map<string, Soup>();
   const leMaterial = options.leMaterial ?? options.material;
@@ -208,10 +241,11 @@ export function buildSurface(options: SurfaceOptions): BuiltSurface {
     const gap = d.gap ?? 0.012;
     const spans = [d.from + gap, ...breaks.filter((s) => s > d.from + gap + 1e-6 && s < d.to - gap - 1e-6), d.to - gap];
     const secs = spans.map(sectionAt);
-    const chords = secs.map((sec) => {
-      const first = d.hinge + gap / sec.chord;
-      return [first, ...grid.filter((c) => c > first + 1e-3)];
+    const chords = secs.map((sec, j) => {
+      const first = hingeAt(d, spans[j]) + gap / sec.chord;
+      return [first, ...chordsAt(spans[j]).filter((c) => c > first + 1e-3)];
     });
+    if (chords.some((c) => c.length !== chords[0].length)) throw new Error(`${d.node}: a grid line crosses the hinge gap`);
     const up = secs.map((sec, j) => chords[j].map((c) => pointOn(sec, c, 1)));
     const low = secs.map((sec, j) => chords[j].map((c) => pointOn(sec, c, -1)));
     const m = chords[0].length - 1;
@@ -232,12 +266,14 @@ export function buildSurface(options: SurfaceOptions): BuiltSurface {
     }
     end(0, true);
     end(spans.length - 1, false);
-    const hinge = (sec: Section): V3 => {
-      const midPoint = scale(add(pointOn(sec, d.hinge, 1), pointOn(sec, d.hinge, -1)), 0.5);
+    const hinge = (s: number): V3 => {
+      const sec = sectionAt(s);
+      const c = hingeAt(d, s);
+      const midPoint = scale(add(pointOn(sec, c, 1), pointOn(sec, c, -1)), 0.5);
       return sub(midPoint, scale(sec.up, (d.drop ?? 0) * sec.chord));
     };
-    const h0 = hinge(sectionAt(d.from));
-    const h1 = hinge(sectionAt(d.to));
+    const h0 = hinge(d.from);
+    const h1 = hinge(d.to);
     built.set(d.node, {
       node: d.node,
       parts: new Map([[d.material ?? options.material, body]]),

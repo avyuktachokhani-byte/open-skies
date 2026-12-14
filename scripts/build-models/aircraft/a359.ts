@@ -12,6 +12,9 @@
  * The dark "mask" around the flight-deck windows is the type's standard paint feature, not an
  * operator marking. Simplifications: six-pane windshield drawn as three panes per side, no
  * gear doors, no slats.
+ * Not sourced, chosen so that the model is self-consistent: the belly-fairing width and shape
+ * and the inboard flap chord (`fairingWidth`, `flapHinge`) are set so that the retracted main
+ * gear - leg in the wing ahead of the flap, wheels in the fairing - is fully enclosed.
  */
 
 import { buildAirliner } from './airliner';
@@ -31,7 +34,8 @@ export function buildA359(): AircraftBuild {
       noseWidth: [0, 0.18, 0.39, 0.62, 0.83, 0.95, 0.99, 1],
       tailStart: 47.0,
       tailEndRadius: 0.3,
-      fairing: [19.6, 39.2],
+      fairing: [19.6, 41.6],
+      fairingWidth: 1.25,
     },
     cockpit: {
       panes: [
@@ -85,6 +89,7 @@ export function buildA359(): AircraftBuild {
         endChord: 0.55,
       },
       flapEndY: 21.6,
+      flapHinge: [0.9, 0.78],
       aileron: [22.2, 28.6],
       spoiler: [10.0, 21.2],
     },
@@ -93,7 +98,7 @@ export function buildA359(): AircraftBuild {
     engine: { cowlLength: 4.7, coreLength: 1.5, plugLength: 1.3 },
     gear: {
       nose: { wheelRadius: 0.525, wheelWidth: 0.395, twinSpacing: 0.8, pivotHeight: -1.85, retractDeg: 115 },
-      main: { wheelRadius: 0.7, wheelWidth: 0.53, wheels: 4, twinSpacing: 1.735, bogieSpacing: 2.04, pivotHeight: -1.4, retractDeg: 96 },
+      main: { wheelRadius: 0.7, wheelWidth: 0.53, wheels: 4, twinSpacing: 1.735, bogieSpacing: 2.04, retractDeg: 89 },
     },
     ranges: { aileron: [-25, 25], elevator: [-30, 15], rudder: [-30, 30], spoiler: [0, 50] },
   });
