@@ -1,132 +1,71 @@
 /**
- * World-mode selection and failover decisions (brief, Architecture 2).
- * Pure: no Cesium and no DOM, so every rule here is unit-tested in Node.
+ * World-mode selection, failover decisions and the words shown to the player
+ * (brief, Architecture 2). Pure: no Cesium and no DOM, so every rule here is unit-tested in Node.
  *
- *   google   Google Photorealistic 3D Tiles (needs NEXT_PUBLIC_GOOGLE_MAPS_TILES_KEY)
- *   ion      Cesium World Terrain + ion imagery + OSM Buildings (needs NEXT_PUBLIC_CESIUM_ION_TOKEN)
- *   offline  ellipsoid globe with the Natural Earth II imagery bundled in the cesium package
+ *   open     the world we assemble from keyless open data: real terrain, satellite imagery,
+ *            buildings and landmarks
+ *   offline  fallback when the open-data servers cannot be reached: ellipsoid globe with the
+ *            Natural Earth II imagery bundled in the cesium package (and our landmark models)
+ *
+ * Failover only ever goes open -> offline (terrain host unreachable or persistently failing).
+ * Losing only the satellite imagery keeps the world open on the bundled base imagery.
  */
-import type { WorldKeys, WorldModeName } from '@/lib/config';
+import type { WorldModeName, WorldVariant } from '@/lib/config';
 
 export type WorldMode = WorldModeName;
 
-/** Preference order: best scenery first. Failover only ever moves to the right. */
-export const MODE_PREFERENCE: readonly WorldMode[] = ['google', 'ion', 'offline'];
-
-export function isModeAvailable(mode: WorldMode, keys: WorldKeys): boolean {
-  if (mode === 'google') {
-    return keys.googleKey !== null;
-  }
-  if (mode === 'ion') {
-    return keys.ionToken !== null;
-  }
-  return true;
-}
-
 /**
- * The mode to start in: Google key present -> google; else ion token present -> ion; else offline.
- * `override` (test-only, from `?e2e=1&world=...`) wins when that mode has its key; an override
- * for a mode whose key is missing is ignored and the normal rule applies.
+ * What to start: the open world unless a test asked for something else.
+ * `override` comes from `?e2e=1&world=open|offline|fixture`.
  */
-export function selectInitialMode(keys: WorldKeys, override: WorldMode | null = null): WorldMode {
-  if (override !== null && isModeAvailable(override, keys)) {
-    return override;
-  }
-  return MODE_PREFERENCE.find((mode) => isModeAvailable(mode, keys)) ?? 'offline';
-}
-
-/** The mode to fall back to when `current` fails, or null when there is nothing below it. */
-export function nextMode(current: WorldMode, keys: WorldKeys): WorldMode | null {
-  const index = MODE_PREFERENCE.indexOf(current);
-  for (let i = index + 1; i < MODE_PREFERENCE.length; i += 1) {
-    if (isModeAvailable(MODE_PREFERENCE[i], keys)) {
-      return MODE_PREFERENCE[i];
-    }
-  }
-  return null;
+export function selectInitialVariant(override: WorldVariant | null = null): WorldVariant {
+  return override ?? 'open';
 }
 
 export type FailureCause =
-  /** The mode could not start: its first request (tileset root, terrain or imagery metadata) failed. */
-  | { kind: 'root'; statusCode: number | null }
-  /** The mode did not finish starting within the allowed time. */
+  /** The first request to the terrain server failed. */
+  | { kind: 'unreachable'; statusCode: number | null }
+  /** The terrain server did not answer the first request in time. */
   | { kind: 'timeout' }
-  /** The mode started but tile requests then failed persistently. */
+  /** The world was running and tile requests then failed persistently. */
   | { kind: 'tiles' };
 
 export interface WorldNotice {
-  from: WorldMode;
-  to: WorldMode;
+  /** What was lost: all real scenery (the world is now offline) or only the satellite imagery. */
+  kind: 'offline' | 'imagery';
   cause: FailureCause;
   /** Plain-language explanation for the player. */
   message: string;
 }
 
-const SCENERY_NAME: Record<WorldMode, string> = {
-  google: 'Google photorealistic 3D scenery',
-  ion: 'Cesium ion terrain and satellite imagery',
-  offline: 'the built-in offline globe',
-};
-
-const PROVIDER_NAME: Record<WorldMode, string> = {
-  google: 'Google',
-  ion: 'Cesium ion',
-  offline: 'the app',
-};
-
-const CREDENTIAL_NAME: Record<WorldMode, string> = {
-  google: 'Google Maps key',
-  ion: 'Cesium ion token',
-  offline: 'configuration',
-};
-
-function describeCause(mode: WorldMode, cause: FailureCause): string {
-  const scenery = SCENERY_NAME[mode];
-  const provider = PROVIDER_NAME[mode];
-  const credential = CREDENTIAL_NAME[mode];
-  const capitalised = scenery.charAt(0).toUpperCase() + scenery.slice(1);
-
+function describeCause(subject: string, cause: FailureCause): string {
   if (cause.kind === 'tiles') {
-    return `${capitalised} stopped loading: requests to ${provider} kept failing.`;
+    return `Downloads from the ${subject} server kept failing.`;
   }
   if (cause.kind === 'timeout') {
-    return `${capitalised} could not start: ${provider} did not respond in time.`;
+    return `The ${subject} server did not respond in time.`;
   }
   const status = cause.statusCode;
   if (status === 429) {
-    return `${capitalised} could not start: the usage quota for the ${credential} has been used up.`;
-  }
-  if (status === 400 || status === 401 || status === 403) {
-    const hint =
-      mode === 'google'
-        ? ' Check that the key is valid, that the Map Tiles API is enabled for it and that this website is an allowed referrer.'
-        : ' Check that the token is valid and allowed for this website.';
-    return `${capitalised} could not start: the ${credential} was rejected.${hint}`;
+    return `The ${subject} server is limiting requests right now.`;
   }
   if (status !== null && status >= 500) {
-    return `${capitalised} could not start: ${provider} reported a server error (${status}).`;
+    return `The ${subject} server reported an error (${status}).`;
   }
-  return `${capitalised} could not start: ${provider} could not be reached. Check your internet connection.`;
+  if (status !== null && status >= 400) {
+    return `The ${subject} server refused the request (${status}).`;
+  }
+  return `The ${subject} server could not be reached. Check your internet connection.`;
 }
 
-/**
- * Builds the player-facing notice for a failover from one mode to the next.
- * @param previous the notice already showing, when this failover follows an earlier one in the
- *        same chain (google -> ion -> offline); its explanation is kept in front of the new one.
- */
-export function failoverNotice(
-  from: WorldMode,
-  to: WorldMode,
-  cause: FailureCause,
-  previous: WorldNotice | null = null,
-): WorldNotice {
-  const step = `${describeCause(from, cause)} Switched to ${SCENERY_NAME[to]}.`;
-  return {
-    from: previous?.from ?? from,
-    to,
-    cause,
-    message: previous ? `${previous.message} ${step}` : step,
-  };
+/** The notice for a switch from the open world to the offline globe. */
+export function offlineNotice(cause: FailureCause): WorldNotice {
+  return { kind: 'offline', cause, message: describeCause('terrain', cause) };
+}
+
+/** The notice for losing the satellite imagery while the rest of the open world keeps working. */
+export function imageryNotice(cause: FailureCause): WorldNotice {
+  return { kind: 'imagery', cause, message: describeCause('satellite imagery', cause) };
 }
 
 export interface TileFailureOptions {
@@ -136,10 +75,13 @@ export interface TileFailureOptions {
   windowMs: number;
 }
 
-/** Google 3D Tiles and OSM Buildings report both successes and failures per tile. */
-export const TILESET_FAILURE_RULE: TileFailureOptions = { threshold: 12, windowMs: 30_000 };
-/** Terrain and imagery providers only report errors, so the bar is higher. */
-export const PROVIDER_FAILURE_RULE: TileFailureOptions = { threshold: 24, windowMs: 30_000 };
+/**
+ * Terrain: the store reports a failure only after its own retries (3 attempts per tile) and
+ * reports every success, so a short run of failures already means the server is gone.
+ */
+export const TERRAIN_FAILURE_RULE: TileFailureOptions = { threshold: 8, windowMs: 30_000 };
+/** Imagery: Cesium reports every failed tile once, without retrying, and never a success. */
+export const IMAGERY_FAILURE_RULE: TileFailureOptions = { threshold: 24, windowMs: 30_000 };
 
 /**
  * Decides when tile failures are "persistent". It trips once `threshold` failures have happened
@@ -178,63 +120,42 @@ export class TileFailureTracker {
 }
 
 export interface SceneryBanner {
-  /** Short headline, e.g. "Photorealistic scenery is off". */
+  /** Short headline, e.g. "Real scenery is unavailable". */
   title: string;
   /** One or two plain sentences on what the player is seeing and why. */
   body: string;
-  /** Names of the environment variables that are not set. */
-  missingKeys: string[];
+  /** Label for the collapsed chip that brings the banner back. */
+  chip: string;
+  /** True when trying again could help (something failed), false when offline was asked for. */
+  canRetry: boolean;
 }
 
-export const GOOGLE_KEY_ENV = 'NEXT_PUBLIC_GOOGLE_MAPS_TILES_KEY';
-export const ION_TOKEN_ENV = 'NEXT_PUBLIC_CESIUM_ION_TOKEN';
-
-/** Which scenery credentials the build was given (presence only, never the values). */
-export interface KeyPresence {
-  google: boolean;
-  ion: boolean;
-}
+const OFFLINE_WORLD = 'You are flying over a low-detail globe with flat terrain and no buildings.';
 
 /**
- * What the scenery banner should say for the current mode, or null when the best scenery is
- * active and nothing went wrong. Shown persistently in offline mode (brief) and whenever a
- * failover happened.
+ * What the scenery banner should say, or null when the open world is running with nothing
+ * missing. It is shown whenever the world is offline and whenever something was lost.
  */
-export function sceneryBanner(mode: WorldMode, keys: KeyPresence, notice: WorldNotice | null): SceneryBanner | null {
-  const missingKeys: string[] = [];
-  if (!keys.google) {
-    missingKeys.push(GOOGLE_KEY_ENV);
-  }
-  if (!keys.ion) {
-    missingKeys.push(ION_TOKEN_ENV);
-  }
-
-  if (mode === 'google') {
-    return null;
-  }
-
-  if (mode === 'ion') {
-    if (notice !== null) {
-      return { title: 'Photorealistic scenery is unavailable', body: notice.message, missingKeys };
+export function sceneryBanner(mode: WorldMode, notice: WorldNotice | null): SceneryBanner | null {
+  if (mode === 'offline') {
+    if (notice === null) {
+      // Only reachable through the test switch `?e2e=1&world=offline`.
+      return { title: 'Offline scenery', body: OFFLINE_WORLD, chip: 'Scenery: offline globe', canRetry: false };
     }
     return {
-      title: 'Photorealistic scenery is off',
-      body: 'No Google Maps key is configured, so cities and landmarks are not photorealistic. You are flying over Cesium ion terrain, satellite imagery and simple 3D buildings.',
-      missingKeys,
+      title: 'Real scenery is unavailable',
+      body: `${notice.message} ${OFFLINE_WORLD}`,
+      chip: 'Scenery: offline globe',
+      canRetry: true,
     };
   }
-
-  const offlineWorld = 'You are flying over a low-detail offline globe with flat terrain and no buildings.';
-  if (notice !== null) {
-    return { title: 'Photorealistic scenery is unavailable', body: `${notice.message} ${offlineWorld}`, missingKeys };
+  if (notice !== null && notice.kind === 'imagery') {
+    return {
+      title: 'Satellite imagery is unavailable',
+      body: `${notice.message} The ground is shown with a low-detail colour map; terrain and everything else work normally.`,
+      chip: 'Scenery: no satellite imagery',
+      canRetry: true,
+    };
   }
-  if (missingKeys.length < 2) {
-    // Only reachable through the test-only `world=offline` override: a key exists but was not used.
-    return { title: 'Photorealistic scenery is off', body: offlineWorld, missingKeys };
-  }
-  return {
-    title: 'Photorealistic scenery is off',
-    body: `Neither a Google Maps key nor a Cesium ion token is configured, so real terrain, cities and landmarks cannot be loaded. ${offlineWorld}`,
-    missingKeys,
-  };
+  return null;
 }

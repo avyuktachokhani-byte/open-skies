@@ -38,10 +38,12 @@ function webSocketSources(): string[] {
   return [...sources];
 }
 
-// Hosts the 3D world streams from. Google Photorealistic 3D Tiles: tile.googleapis.com.
-// Cesium ion: api.cesium.com (endpoints) and assets.ion.cesium.com (terrain, buildings, the
-// Google logo). ion world imagery is served by Bing Maps: *.virtualearth.net.
-const SCENERY_HOSTS = ['https://tile.googleapis.com', 'https://*.cesium.com', 'https://*.virtualearth.net'];
+// Hosts the 3D world streams from; all are keyless open-data services (src/data/attributions.ts).
+//   s3.amazonaws.com        terrain heights (Terrain Tiles on AWS Open Data, bucket elevation-tiles-prod)
+//   tiles.maps.eox.at       satellite imagery (EOxCloudless 2016)
+//   tiles.openfreemap.org   building footprints (OpenFreeMap vector tiles)
+// Terrain and building tiles are fetched (connect-src); imagery tiles are loaded as images (img-src).
+const SCENERY_HOSTS = ['https://s3.amazonaws.com', 'https://tiles.maps.eox.at', 'https://tiles.openfreemap.org'];
 
 function contentSecurityPolicy(options: { allowEval: boolean }): string {
   const scriptSrc = [
@@ -94,7 +96,7 @@ const nextConfig: NextConfig = {
           // React's development build needs eval for its debugging features; production does not.
           { key: 'Content-Security-Policy', value: contentSecurityPolicy({ allowEval: isDev }) },
           { key: 'X-Content-Type-Options', value: 'nosniff' },
-          // The origin must still reach tile.googleapis.com: the Google key is referrer-restricted.
+          // Tile servers see the origin only, never the path or query of the page.
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
           { key: 'X-Frame-Options', value: 'DENY' },
           { key: 'Permissions-Policy', value: 'camera=(), microphone=(), payment=(), usb=()' },

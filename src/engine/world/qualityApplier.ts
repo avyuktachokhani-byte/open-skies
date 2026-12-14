@@ -1,8 +1,11 @@
 /**
  * Thin bridge from QualitySettings (pure, quality.ts) to the Cesium viewer, plus the manager
  * that owns the player's choice and runs the automatic controller once per frame.
+ *
+ * Settings that belong to other objects (terrain cache size, prefetch radius, imagery level,
+ * how far buildings are built) are not applied here: the world and its layers read
+ * `quality.settings` and subscribe with `quality.onChange(...)`.
  */
-import type { Cesium3DTileset } from 'cesium';
 import {
   AutoQualityController,
   TIER_SETTINGS,
@@ -16,20 +19,9 @@ import {
 } from './quality';
 import type { WorldViewer } from './viewer';
 
-const MEGABYTE = 1024 * 1024;
-
 /** Classifies the device by its primary pointer: touch-first devices get the 30 fps target. */
 export function detectDeviceClass(): DeviceClass {
   return { touch: window.matchMedia('(pointer: coarse)').matches };
-}
-
-/** Writes tileset-level settings; called for every collision or scenery tileset in the scene. */
-export function applyQualityToTileset(tileset: Cesium3DTileset, settings: QualitySettings): void {
-  tileset.maximumScreenSpaceError = settings.tilesetSse;
-  tileset.dynamicScreenSpaceError = settings.dynamicSse;
-  tileset.foveatedScreenSpaceError = settings.foveatedSse;
-  tileset.cacheBytes = settings.tileCacheMb * MEGABYTE;
-  tileset.maximumCacheOverflowBytes = (settings.tileCacheMb * MEGABYTE) / 2;
 }
 
 /** Writes scene-level settings. Unsupported features (HDR, MSAA) degrade to the nearest supported one. */
@@ -58,6 +50,7 @@ export function applyQualityToViewer(viewer: WorldViewer, settings: QualitySetti
   scene.fog.screenSpaceErrorFactor = settings.fogSseFactor;
 
   scene.globe.maximumScreenSpaceError = settings.globeSse;
+  scene.globe.tileCacheSize = settings.globeTileCache;
 }
 
 export interface QualityStatus {
@@ -65,6 +58,8 @@ export interface QualityStatus {
   /** Automatic controller notch (0 = full base-tier detail); null for a fixed tier. */
   autoLevel: number | null;
 }
+
+export type QualityListener = (settings: QualitySettings) => void;
 
 /**
  * Owns the graphics-quality choice for one viewer. With a fixed tier it applies that tier once;
@@ -75,10 +70,10 @@ export class QualityManager {
   private controller: AutoQualityController | null = null;
   private currentSettings: QualitySettings;
   private appliedPixelRatio = 0;
+  private readonly listeners = new Set<QualityListener>();
 
   constructor(
     private readonly viewer: WorldViewer,
-    private readonly tilesets: () => readonly Cesium3DTileset[],
     private readonly device: DeviceClass,
     private readonly onStatus: (status: QualityStatus) => void,
   ) {
@@ -106,9 +101,15 @@ export class QualityManager {
     this.apply();
   }
 
-  /** Re-applies the current settings, e.g. after the world mode added or replaced tilesets. */
-  refresh(): void {
-    this.apply();
+  /**
+   * Subscribes to settings changes (tier switch or automatic notch).
+   * @returns a function that unsubscribes. The listener is not called for the current settings.
+   */
+  onChange(listener: QualityListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   /**
@@ -135,9 +136,9 @@ export class QualityManager {
     this.currentSettings = this.resolve();
     this.appliedPixelRatio = window.devicePixelRatio;
     applyQualityToViewer(this.viewer, this.currentSettings);
-    for (const tileset of this.tilesets()) {
-      applyQualityToTileset(tileset, this.currentSettings);
-    }
     this.onStatus(this.status);
+    for (const listener of this.listeners) {
+      listener(this.currentSettings);
+    }
   }
 }

@@ -40,11 +40,14 @@ describe('quality tiers', () => {
     for (let i = 1; i < QUALITY_TIERS.length; i += 1) {
       const lower = TIER_SETTINGS[QUALITY_TIERS[i - 1]];
       const higher = TIER_SETTINGS[QUALITY_TIERS[i]];
-      expect(higher.tilesetSse).toBeLessThan(lower.tilesetSse);
       expect(higher.globeSse).toBeLessThan(lower.globeSse);
+      expect(higher.globeTileCache).toBeGreaterThan(lower.globeTileCache);
+      expect(higher.imageryMaxLevel).toBeGreaterThanOrEqual(lower.imageryMaxLevel);
+      expect(higher.prefetchRadiusM).toBeGreaterThan(lower.prefetchRadiusM);
+      expect(higher.objectRadiusM).toBeGreaterThan(lower.objectRadiusM);
       expect(higher.maxPixelRatio).toBeGreaterThan(lower.maxPixelRatio);
       expect(higher.resolutionScale).toBeGreaterThanOrEqual(lower.resolutionScale);
-      expect(higher.tileCacheMb).toBeGreaterThan(lower.tileCacheMb);
+      expect(higher.terrainCacheTiles).toBeGreaterThan(lower.terrainCacheTiles);
       expect(higher.shadowMapSize).toBeGreaterThanOrEqual(lower.shadowMapSize);
       expect(higher.fogSseFactor).toBeLessThan(lower.fogSseFactor);
     }
@@ -66,17 +69,27 @@ describe('quality tiers', () => {
     expect(autoBaseTier(TOUCH)).toBe('medium');
   });
 
-  it('caps tile cache and pixel ratio on touch devices only', () => {
+  it('caps the tile caches and the pixel ratio on touch devices only', () => {
     expect(clampForDevice(TIER_SETTINGS.ultra, DESKTOP)).toBe(TIER_SETTINGS.ultra);
     const clamped = clampForDevice(TIER_SETTINGS.ultra, TOUCH);
-    expect(clamped.tileCacheMb).toBe(384);
+    // 128 terrain tiles of 262 144 bytes each: 33.5 MB of heights on a phone.
+    expect(clamped.terrainCacheTiles).toBe(128);
+    expect(clamped.globeTileCache).toBe(100);
     expect(clamped.maxPixelRatio).toBe(2);
-    expect(clamped.tilesetSse).toBe(TIER_SETTINGS.ultra.tilesetSse);
-    expect(TIER_SETTINGS.ultra.tileCacheMb).toBe(1536);
+    expect(clamped.globeSse).toBe(TIER_SETTINGS.ultra.globeSse);
+    expect(TIER_SETTINGS.ultra.terrainCacheTiles).toBe(512);
 
     const low = clampForDevice(TIER_SETTINGS.low, TOUCH);
-    expect(low.tileCacheMb).toBe(256);
+    expect(low.terrainCacheTiles).toBe(128);
+    expect(low.globeTileCache).toBe(60);
     expect(low.maxPixelRatio).toBe(1);
+  });
+
+  it('never asks for satellite imagery beyond the finest level that has real data', () => {
+    for (const tier of QUALITY_TIERS) {
+      expect(TIER_SETTINGS[tier].imageryMaxLevel).toBeLessThanOrEqual(13);
+      expect(TIER_SETTINGS[tier].imageryMaxLevel).toBeGreaterThanOrEqual(10);
+    }
   });
 });
 
@@ -114,7 +127,7 @@ describe('automatic ladder', () => {
       const here = resolveAutoSettings(base, level);
       const kind = autoNotchKind(level);
 
-      const tilesChanged = here.tilesetSse > above.tilesetSse;
+      const tilesChanged = here.globeSse > above.globeSse;
       const resolutionChanged = here.resolutionScale < above.resolutionScale;
       const effectsChanged =
         effectsRank(here.antiAliasing, here.shadows) < effectsRank(above.antiAliasing, above.shadows);
@@ -125,11 +138,12 @@ describe('automatic ladder', () => {
         resolutionChanged: kind === 'resolution',
         effectsChanged: kind === 'effects',
       });
-      expect(here.tilesetSse).toBeGreaterThanOrEqual(above.tilesetSse);
       expect(here.globeSse).toBeGreaterThanOrEqual(above.globeSse);
       expect(here.resolutionScale).toBeLessThanOrEqual(above.resolutionScale);
-      // Tile detail scales the globe and the 3D tiles together.
-      expect(here.globeSse / base.globeSse).toBeCloseTo(here.tilesetSse / base.tilesetSse, 12);
+      // The ladder never touches what is loaded for collision or how much is cached.
+      expect(here.terrainCacheTiles).toBe(base.terrainCacheTiles);
+      expect(here.prefetchRadiusM).toBe(base.prefetchRadiusM);
+      expect(here.imageryMaxLevel).toBe(base.imageryMaxLevel);
     }
   });
 

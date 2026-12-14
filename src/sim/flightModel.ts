@@ -31,7 +31,6 @@ import { RAD_TO_DEG, DEG_TO_RAD, WGS84_A, WGS84_E2 } from '@/lib/geo/wgs84';
 import { AIRCRAFT_DIMENSIONS } from './aircraft/data';
 import {
   ISA_SEA_LEVEL_DENSITY,
-  ISA_SEA_LEVEL_PRESSURE_PA,
   STANDARD_GRAVITY,
   casFromMach,
   isaAtmosphere,
@@ -59,6 +58,15 @@ const RHO0 = ISA_SEA_LEVEL_DENSITY;
 /** Mean Earth radius used for the decrease of gravity with height, m. */
 const GRAVITY_RADIUS_M = 6371008.8;
 const TWO_PI = 2 * Math.PI;
+/**
+ * Share of a wing half that lets go asymmetrically at the stall: the two-panel strip model
+ * would otherwise stall a whole half wing at once and overstate the wing drop.
+ */
+const STALL_ROLL_FRACTION = 0.5;
+/** Strut rebound damping relative to compression damping. */
+const REBOUND_DAMPING_FACTOR = 3;
+/** ISA density ratio at the 11 km tropopause. */
+const TROPOPAUSE_DENSITY_RATIO = 0.2971;
 
 /** Turbulence at intensity 1: RMS gust speed (m/s) and length scale (m) of the gust field. */
 const GUST_RMS_HORIZONTAL = 4.0;
@@ -185,6 +193,7 @@ export class RigidBodyFlightModel implements FlightModel {
 
   // Hull points.
   private readonly hullCount: number;
+  private readonly tailArmM: number;
   private readonly hullX: Float64Array;
   private readonly hullY: Float64Array;
   private readonly hullZ: Float64Array;
@@ -268,6 +277,8 @@ export class RigidBodyFlightModel implements FlightModel {
   private phiRef = 0;
   private psiRef = 0;
   private pitchIntegral = 0;
+  private rollIntegral = 0;
+  private yawIntegral = 0;
   private alphaRate = 0;
   private alphaPrev = 0;
   private elevatorCmd = 0;
@@ -407,6 +418,8 @@ export class RigidBodyFlightModel implements FlightModel {
     }
 
     const hull = spec.geometry.hull;
+    // Distance from the main wheels back to the rearmost hull point: the lever of a tail strike.
+    let tailArm = 1;
     this.hullCount = hull.length;
     this.hullX = new Float64Array(hull.length);
     this.hullY = new Float64Array(hull.length);
@@ -415,7 +428,9 @@ export class RigidBodyFlightModel implements FlightModel {
       this.hullX[i] = hull[i].pos[0];
       this.hullY[i] = hull[i].pos[1];
       this.hullZ[i] = hull[i].pos[2];
+      if (xRear - hull[i].pos[0] > tailArm) tailArm = xRear - hull[i].pos[0];
     }
+    this.tailArmM = tailArm;
 
     this.state = {
       pos: [WGS84_A + 1000, 0, 0],
@@ -451,6 +466,78 @@ export class RigidBodyFlightModel implements FlightModel {
 
   reset(init: SpawnInit, env: Environment): { throttle: number; flapIndex: number; gearDown: boolean } {
     const s = this.state;
+    this.clearState();
+
+    if (init.onGround) {
+      this.placeOnGround(init, env);
+      return { throttle: 0, flapIndex: 0, gearDown: true };
+    }
+
+    // Airborne: steady level flight, clean. Never slower than 1.15 x the clean stall speed.
+    const geoid = geoidUndulation(init.latDeg, init.lonDeg);
+    isaAtmosphere(init.altM - geoid, env.isaDeltaK, this.atmo);
+    const stallEas = Math.sqrt((2 * s.massKg * G0) / (RHO0 * this.wingArea * this.liftMaxTrimTab[0]));
+    const minTas = 1.15 * stallEas * Math.sqrt(RHO0 / this.atmo.densityKgM3);
+    const tas = init.speedMs > minTas ? init.speedMs : minTas;
+    const request: TrimRequest = {
+      tasMs: tas,
+      altEllipsoidM: init.altM,
+      latDeg: init.latDeg,
+      lonDeg: init.lonDeg,
+      headingDeg: init.headingDeg,
+      flapIndex: 0,
+      gearDown: !this.retractable,
+      pathAngleRad: 0,
+    };
+    let result = this.resetTrimmed(request, env);
+    if (!result.converged) {
+      // Level flight at this speed is beyond the engines here (above the ceiling, or faster
+      // than full power gives): keep the speed and let the flight path go where the lever
+      // limit puts it, so the aircraft still starts in equilibrium.
+      request.pathAngleRad = undefined;
+      request.throttle = result.throttle > 0.5 ? 1 : 0;
+      result = this.resetTrimmed(request, env);
+    }
+    return { throttle: clamp(result.throttle, 0, 1), flapIndex: 0, gearDown: !this.retractable };
+  }
+
+  /**
+   * Like an airborne reset(), but for any steady wings-level condition: a chosen flap detent,
+   * gear position and flight-path angle (e.g. established on a 3 degree final approach), or a
+   * fixed lever position with the path angle solved for (a climb or a glide). The aircraft is
+   * left exactly at the trim point with every transient state cleared.
+   */
+  resetTrimmed(req: TrimRequest, env: Environment): TrimResult {
+    const s = this.state;
+    this.clearState();
+    s.onGround = false;
+    const result = this.solveTrim(req, env);
+    const throttle = clamp(result.throttle, 0, 1);
+    // Leave the aircraft exactly at the trim point (the solver's last evaluation may be a probe).
+    this.applyTrimPoint(
+      req.tasMs,
+      req.altEllipsoidM,
+      req.latDeg ?? 0,
+      req.lonDeg ?? 0,
+      req.headingDeg ?? 0,
+      result.alphaRad,
+      result.pathAngleRad,
+      env,
+    );
+    s.pitchTrim = clamp(result.pitchTrim, -1, 1);
+    s.throttle = throttle;
+    this.kinematics(env);
+    this.setSteadyEngine(throttle);
+    this.thetaRef = this.theta;
+    this.phiRef = 0;
+    this.psiRef = this.psi;
+    this.alphaPrev = this.alpha;
+    return result;
+  }
+
+  /** Clear every transient state (crash flag, clock, surfaces, control-law and tyre states, gust generator). */
+  private clearState(): void {
+    const s = this.state;
     s.crashed = null;
     s.time = 0;
     s.stalled = false;
@@ -463,6 +550,8 @@ export class RigidBodyFlightModel implements FlightModel {
     this.rollTrim = 0;
     this.yawTrim = 0;
     this.pitchIntegral = 0;
+    this.rollIntegral = 0;
+    this.yawIntegral = 0;
     this.alphaRate = 0;
     this.elevatorCmd = 0;
     this.aileronCmd = 0;
@@ -479,46 +568,8 @@ export class RigidBodyFlightModel implements FlightModel {
     this.tyreLat.fill(0);
     this.wheelsOnGround = 0;
     this.wheelsOnGroundPrev = 0;
-
-    if (init.onGround) {
-      this.placeOnGround(init, env);
-      return { throttle: 0, flapIndex: 0, gearDown: true };
-    }
-
-    // Airborne: steady level flight, clean. Never slower than 1.15 x the clean stall speed.
-    s.onGround = false;
     s.brake = 0;
     s.gearPos = this.retractable ? 0 : 1;
-    const geoid = geoidUndulation(init.latDeg, init.lonDeg);
-    isaAtmosphere(init.altM - geoid, env.isaDeltaK, this.atmo);
-    const stallEas = Math.sqrt((2 * s.massKg * G0) / (RHO0 * this.wingArea * this.liftMaxTrimTab[0]));
-    const minTas = 1.15 * stallEas * Math.sqrt(RHO0 / this.atmo.densityKgM3);
-    const tas = init.speedMs > minTas ? init.speedMs : minTas;
-    const result = this.solveTrim(
-      {
-        tasMs: tas,
-        altEllipsoidM: init.altM,
-        latDeg: init.latDeg,
-        lonDeg: init.lonDeg,
-        headingDeg: init.headingDeg,
-        flapIndex: 0,
-        gearDown: !this.retractable,
-        pathAngleRad: 0,
-      },
-      env,
-    );
-    const throttle = clamp(result.throttle, 0, 1);
-    // Leave the aircraft exactly at the trim point (the solver's last evaluation may be a probe).
-    this.applyTrimPoint(tas, init.altM, init.latDeg, init.lonDeg, init.headingDeg, result.alphaRad, 0, env);
-    s.pitchTrim = clamp(result.pitchTrim, -1, 1);
-    s.throttle = throttle;
-    this.setSteadyEngine(throttle);
-    this.kinematics(env);
-    this.thetaRef = this.theta;
-    this.phiRef = 0;
-    this.psiRef = this.psi;
-    this.alphaPrev = this.alpha;
-    return { throttle, flapIndex: 0, gearDown: !this.retractable };
   }
 
   step(dt: number, input: ControlInput, env: Environment, mode: HandlingMode): void {
@@ -590,17 +641,30 @@ export class RigidBodyFlightModel implements FlightModel {
     if (flying && (this.alpha > this.alphaStall || this.alpha < this.alphaStallNeg)) s.stalled = true;
     else if (!flying || (this.alpha < this.alphaStall - 0.02 && this.alpha > this.alphaStallNeg + 0.02)) s.stalled = false;
 
-    // Structural failure: sustained aerodynamic load far beyond the limit load factors.
+    // Structural failure: aerodynamic load beyond the failure load factors. The 50 ms filter
+    // only keeps single-step spikes out; a wing does not survive a tenth of a second at 9 g.
     const lim = this.params.structure;
-    const k = dt / (0.15 + dt);
+    const k = dt / (0.05 + dt);
     this.aeroLoadFiltered += (this.gLoad - this.aeroLoadFiltered) * k;
     if (!s.onGround && (this.aeroLoadFiltered > lim.failPositiveG || this.aeroLoadFiltered < -lim.failNegativeG)) {
-      s.crashed = 'overstress';
+      this.wreck('overstress');
     }
   }
 
   crash(reason: CrashReason): void {
-    if (this.state.crashed === null) this.state.crashed = reason;
+    if (this.state.crashed === null) this.wreck(reason);
+  }
+
+  /** End of the flight: the reason is recorded and the wreck stays where it is, at rest, until the next reset. */
+  private wreck(reason: CrashReason): void {
+    const s = this.state;
+    s.crashed = reason;
+    s.vel[0] = 0;
+    s.vel[1] = 0;
+    s.vel[2] = 0;
+    s.omega[0] = 0;
+    s.omega[1] = 0;
+    s.omega[2] = 0;
   }
 
   telemetry(env: Environment, out?: Telemetry): Telemetry {
@@ -737,6 +801,8 @@ export class RigidBodyFlightModel implements FlightModel {
       this.applyTrimPoint(req.tasMs, req.altEllipsoidM, latDeg, lonDeg, headingDeg, a, gamma, env);
       s.pitchTrim = tr;
       s.throttle = throttle;
+      // The steady engine output depends on density and airspeed at the new point.
+      this.kinematics(env);
       this.setSteadyEngine(throttle);
       this.trimForces(env, gamma, target);
     };
@@ -908,13 +974,10 @@ export class RigidBodyFlightModel implements FlightModel {
       this.spool = th;
       s.enginePower = this.fan.idleThrust + (1 - this.fan.idleThrust) * th;
     } else if (this.piston) {
-      // Needs density and airspeed: evaluated again once kinematics are known.
-      this.pistonSteadyThrottle = th;
       s.enginePower = this.pistonPowerTarget(th);
     }
   }
 
-  private pistonSteadyThrottle = -1;
   private groundOverride = false;
 
   // =============================================================================================
@@ -959,8 +1022,6 @@ export class RigidBodyFlightModel implements FlightModel {
     fN /= fLen;
     fE /= fLen;
     fD /= fLen;
-    const rN = fE * nD - fD * nE;
-    const rE = fD * nN - fN * nD;
     const rD = fN * nE - fE * nN;
     const dN_ = -nN;
     const dE_ = -nE;
@@ -1007,6 +1068,7 @@ export class RigidBodyFlightModel implements FlightModel {
     this.gearContact.fill(1);
     this.wheelsOnGround = this.gearCount;
     this.wheelsOnGroundPrev = this.gearCount;
+    this.kinematics(env);
     this.setSteadyEngine(0);
 
     // Let the struts and tyres find their exact equilibrium (brakes on, engine idling), then
@@ -1337,6 +1399,8 @@ export class RigidBodyFlightModel implements FlightModel {
     this.phiRef = this.phi;
     this.psiRef = this.psi;
     this.pitchIntegral = 0;
+    this.rollIntegral = 0;
+    this.yawIntegral = 0;
     this.alphaPrev = this.alpha;
     this.alphaRate = 0;
   }
@@ -1393,16 +1457,34 @@ export class RigidBodyFlightModel implements FlightModel {
     let upper = a.pitchUpLimitDeg * DEG_TO_RAD;
     const lower = -a.pitchDownLimitDeg * DEG_TO_RAD;
     let lead = 6 * DEG_TO_RAD;
+    // On the ground the integral only works while the pilot is rotating (or holding the nose
+    // off) at a speed where the elevator can do it; otherwise it bleeds away.
+    const rotating = onGround && Math.abs(stick) >= 0.05 && this.qbar > 0.4 * stallQ;
     if (onGround) {
       upper = Math.min(upper, a.groundPitchLimitDeg * DEG_TO_RAD);
       lead = 5 * DEG_TO_RAD;
-      if (Math.abs(stick) < 0.05) this.thetaRef = this.theta;
-      this.pitchIntegral = 0;
+      if (!rotating) {
+        this.thetaRef = this.theta;
+        this.pitchIntegral -= this.pitchIntegral * (dt / (0.5 + dt));
+      }
     } else if (authority > 0.5) {
+      // Tail-strike protection: close to the surface with the gear down the attitude is kept to
+      // what the tail clears. That is the rotation attitude with the wheels on the ground, plus
+      // the angle the wheel height opens up over the lever arm to the tail (80 % of it used).
+      if (this.hasGround && s.gearPos > 0.5) {
+        const wheelHeight = this.lowestPointHeight();
+        if (wheelHeight < this.tailArmM) upper = Math.min(upper, a.groundPitchLimitDeg * DEG_TO_RAD + (0.8 * wheelHeight) / this.tailArmM);
+      }
       const alphaLimit = this.alphaStall - a.alphaMarginDeg * DEG_TO_RAD;
-      const room = alphaLimit - this.alpha - 0.3 * Math.max(0, this.alphaRate);
+      // Flying on the angle-of-attack limit is a constant-alpha phugoid, which is barely damped:
+      // give some of the limit back while the flight path points up, so the speed stays up.
+      const climbAngle = this.theta - this.alpha;
+      const room = alphaLimit - this.alpha - 0.3 * Math.max(0, this.alphaRate) - 0.3 * Math.max(0, climbAngle);
       upper = Math.min(upper, this.theta + room);
     }
+    // Ease into the attitude limits instead of running into them at the full rate.
+    if (qCmd > 0) qCmd = Math.min(qCmd, Math.max(0, 1.5 * (upper - (onGround && this.theta > this.thetaRef ? this.theta : this.thetaRef))));
+    else if (qCmd < 0) qCmd = Math.max(qCmd, Math.min(0, 1.5 * (lower - this.thetaRef)));
     this.thetaRef += qCmd * dt;
     this.thetaRef = clamp(this.thetaRef, this.theta - lead, this.theta + lead);
     if (this.thetaRef < lower) {
@@ -1416,13 +1498,33 @@ export class RigidBodyFlightModel implements FlightModel {
 
     const pitchPower = (tailQ * this.wingArea * this.chord * aero.pitchElevator) / this.iyy;
     const wn = a.pitchOmega;
-    const kTheta = Math.min((wn * wn) / Math.max(pitchPower, 1e-6), 12);
-    const kQ = Math.min((1.8 * wn) / Math.max(pitchPower, 1e-6), 6);
+    const kTheta = Math.min(((onGround ? 2.5 : 1) * wn * wn) / Math.max(pitchPower, 1e-6), 12);
+    // With the nose wheel off the ground the aircraft pivots on its main wheels and the growing
+    // wing lift unloads them, which is destabilising in pitch: the rate loop is stiffer there.
+    const kQ = onGround ? Math.min((5 * wn) / Math.max(pitchPower, 1e-6), 12) : Math.min((1.8 * wn) / Math.max(pitchPower, 1e-6), 6);
     const error = this.thetaRef - this.theta;
-    const proportional = kTheta * error + kQ * (qCmd - thetaDot);
-    if (!onGround) {
+    // Feed-forward: the elevator a steady pull-up at qCmd (and the extra load factor of a banked
+    // turn) needs against the aircraft's own pitch stiffness and damping, so that the
+    // attitude follows the command without waiting for the integral.
+    let feedForward = 0;
+    if (!onGround && authority > 0.5 && this.qbar > 1) {
+      const cosBank = cosPhi > 0.5 ? cosPhi : 0.5;
+      const turnRate = (G0 / vRef) * sinPhi * (sinPhi / cosBank);
+      const loadIncrement = (vRef * qCmd) / G0 + (1 / cosBank - 1);
+      const alphaIncrement = (loadIncrement * s.massKg * G0) / (qS * this.clSlope);
+      const rateHat = ((qCmd + turnRate) * this.chord) / (2 * vRef);
+      feedForward = -(aero.pitchAlpha * alphaIncrement + aero.pitchQ * rateHat) / ((aero.pitchElevator * tailQ) / this.qbar);
+      feedForward = clamp(feedForward, -0.6, 0.6);
+    }
+    const proportional = feedForward + kTheta * error + kQ * (qCmd - thetaDot);
+    // On the ground the integral must not keep winding up once the nose is already coming up
+    // faster than commanded (the rotation then needs less elevator, not more): it is bled off.
+    const overRotating = onGround && error > 0 && thetaDot > qCmd;
+    if (overRotating) {
+      if (this.pitchIntegral > 0) this.pitchIntegral -= this.pitchIntegral * (dt / (0.3 + dt));
+    } else if (!onGround || rotating) {
       // Integral action finds the elevator that holds the attitude; frozen while saturated.
-      const next = this.pitchIntegral + 0.8 * wn * kTheta * error * dt;
+      const next = this.pitchIntegral + (onGround ? 2.5 : 0.8) * wn * kTheta * error * dt;
       const total = proportional + next;
       if ((total < 1 && total > -1) || Math.abs(next) < Math.abs(this.pitchIntegral)) this.pitchIntegral = clamp(next, -1, 1);
     }
@@ -1449,9 +1551,23 @@ export class RigidBodyFlightModel implements FlightModel {
     this.phiRef = clamp(this.phiRef, -bankLimit, bankLimit);
     const rollPower = (qS * this.span * aero.rollAileron) / this.ixx;
     const rollDamping = (0.25 * this.atmo.densityKgM3 * v * this.wingArea * this.span * this.span * aero.rollP) / this.ixx;
-    const pCmd = clamp(a.rollOmega * wrapPi(this.phiRef - this.phi), -1.2, 1.2);
-    const aileron = (-rollDamping * pCmd + 2.5 * a.rollOmega * (pCmd - p)) / Math.max(rollPower, 1e-6);
-    this.aileronCmd = clamp(aileron, -1, 1) * authority;
+    const bankError = wrapPi(this.phiRef - this.phi);
+    const pCmd = clamp(a.rollOmega * bankError, -1.2, 1.2);
+    const rollGain = 1 / Math.max(rollPower, 1e-6);
+    const aileron = (-rollDamping * pCmd + 2.5 * a.rollOmega * (pCmd - p)) * rollGain;
+    if (onGround) {
+      this.rollIntegral = 0;
+    } else {
+      // Automatic aileron trim: slowly takes out a steady rolling moment (propeller torque).
+      const staticGain = (2.5 * a.rollOmega - rollDamping) * a.rollOmega * rollGain;
+      // (only once the commanded bank has stopped moving, so it does not wind up in a roll-in).
+      const next = this.rollIntegral + (staticGain / 2.5) * bankError * dt;
+      const settled = this.phiRef === bankTarget && Math.abs(bankError) < 0.1;
+      if (settled && (Math.abs(aileron + next) < 1 || Math.abs(next) < Math.abs(this.rollIntegral))) {
+        this.rollIntegral = clamp(next, -0.4, 0.4);
+      }
+    }
+    this.aileronCmd = clamp(aileron + this.rollIntegral, -1, 1) * authority;
 
     // ---- yaw ------------------------------------------------------------------------------------
     const pedal = clamp(input.yaw, -1, 1);
@@ -1463,9 +1579,13 @@ export class RigidBodyFlightModel implements FlightModel {
       const kR = Math.min((1.4 * wy) / Math.max(yawPower, 1e-6), 3);
       if (Math.abs(pedal) > 0.02 || groundSpeed < 1) {
         this.psiRef = this.psi;
+        this.yawIntegral = 0;
         this.rudderCmd = clamp(pedal - 0.3 * kR * r, -1, 1);
       } else {
-        this.rudderCmd = clamp(clamp(kPsi * wrapPi(this.psiRef - this.psi), -0.6, 0.6) - kR * r, -1, 1);
+        // Heading hold on the runway; the integral takes out a steady yawing moment (propeller slipstream).
+        const headingError = wrapPi(this.psiRef - this.psi);
+        this.yawIntegral = clamp(this.yawIntegral + 0.5 * kPsi * headingError * dt, -0.4, 0.4);
+        this.rudderCmd = clamp(clamp(kPsi * headingError, -0.6, 0.6) + this.yawIntegral - kR * r, -1, 1);
       }
     } else {
       this.psiRef = this.psi;
@@ -1473,7 +1593,9 @@ export class RigidBodyFlightModel implements FlightModel {
       const rCoordinated = (G0 * sinPhi * Math.cos(this.theta)) / vRef;
       const kBeta = aero.yawBeta / aero.yawRudder;
       const kR = ((0.25 / aero.yawRudder) * this.span) / (2 * vRef);
-      this.rudderCmd = clamp(kBeta * (this.beta - betaRef) - kR * (r - rCoordinated), -1, 1) * authority;
+      // Automatic rudder trim: keeps the sideslip at the commanded value in the long run.
+      this.yawIntegral = clamp(this.yawIntegral + (kBeta / 3) * (this.beta - betaRef) * dt * authority, -0.4, 0.4);
+      this.rudderCmd = clamp(kBeta * (this.beta - betaRef) + this.yawIntegral - kR * (r - rCoordinated), -1, 1) * authority;
     }
   }
 
@@ -1576,11 +1698,15 @@ export class RigidBodyFlightModel implements FlightModel {
     const fwdSpeed = this.ua > 0 ? this.ua : 0;
     if (this.fan) {
       const e = this.fan;
-      const delta = this.atmo.pressurePa / ISA_SEA_LEVEL_PRESSURE_PA;
+      const sigma = rho / RHO0;
+      const altitude =
+        sigma >= TROPOPAUSE_DENSITY_RATIO
+          ? Math.pow(sigma, e.altitudeExponent)
+          : Math.pow(TROPOPAUSE_DENSITY_RATIO, e.altitudeExponent) * (sigma / TROPOPAUSE_DENSITY_RATIO);
       const m = fwdSpeed / this.atmo.speedOfSoundMs;
       const mc = m < 1.2 ? m : 1.2;
-      const maxFraction = Math.max(0.02, delta * (1 - e.lapseM1 * mc + e.lapseM2 * mc * mc));
-      const idleFraction = delta * Math.max(-0.03, e.idleThrust - e.idleRamPerMach * mc);
+      const maxFraction = Math.max(0.02, altitude * (1 - e.lapseM1 * mc + e.lapseM2 * mc * mc));
+      const idleFraction = altitude * Math.max(-0.03, e.idleThrust - e.idleRamPerMach * mc);
       thrust = this.engineCount * this.staticThrustN * (idleFraction + (maxFraction - idleFraction) * this.spool);
     } else if (this.piston) {
       const e = this.piston;
@@ -1682,7 +1808,7 @@ export class RigidBodyFlightModel implements FlightModel {
     const dampB = 0.25 * rho * v * S * b * b;
     const dampC = 0.25 * rho * v * S * c * c;
     // A stalled wing half loses its lift-curve slope: asymmetric lift rolls, asymmetric drag yaws.
-    const stallRoll = ((devLeft - devRight) * this.panelArm) / 2;
+    const stallRoll = (STALL_ROLL_FRACTION * (devLeft - devRight) * this.panelArm) / 2;
     const stallYaw = ((sepRight - sepLeft) * aero.flatPlateDrag * sinAlpha * sinAlpha * this.panelArm) / 2;
     const aileronPower = 1 - 0.6 * separation;
     let mx =
@@ -1733,7 +1859,7 @@ export class RigidBodyFlightModel implements FlightModel {
         const dd = bn[6] * hx + bn[7] * hy + bn[8] * hz;
         if (hCg - dd - sN * dn - sE * de < 0) {
           const closing = -(this.vN * nN + this.vE * nE + this.vD * nD);
-          s.crashed = this.wheelsOnGroundPrev > 0 || closing < 6 ? 'structure' : 'terrain';
+          this.wreck(this.wheelsOnGroundPrev > 0 || closing < 6 ? 'structure' : 'terrain');
           return;
         }
       }
@@ -1803,11 +1929,13 @@ export class RigidBodyFlightModel implements FlightModel {
           if (this.gearContact[i] === 0) {
             this.gearContact[i] = 1;
             if (-vNormal > gp.maxSinkMs) {
-              s.crashed = 'hard-landing';
+              this.wreck('hard-landing');
               return;
             }
           }
-          let normal = this.gearSpring[i] * compression - this.gearDamper[i] * vNormal;
+          // Oleo-like damping: soft in compression, stiff in rebound (so the aircraft does not bounce).
+          const damping = vNormal > 0 ? REBOUND_DAMPING_FACTOR * this.gearDamper[i] : this.gearDamper[i];
+          let normal = this.gearSpring[i] * compression - damping * vNormal;
           if (normal < 0) normal = 0;
           wheels++;
 

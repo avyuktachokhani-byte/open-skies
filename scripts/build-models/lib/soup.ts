@@ -6,7 +6,7 @@
  * adjacent faces meet at more than the crease angle (wing trailing edges, end caps, wheel rims).
  */
 
-import { add, cross, dot, length, normalize, scale, sub, type V3 } from './vec';
+import { add, cross, dot, length, normalize, rotateAbout, scale, sub, type V3 } from './vec';
 
 export interface IndexedMesh {
   positions: Float32Array;
@@ -75,6 +75,41 @@ export class Soup {
       d[i + 2] = p[2];
     }
     return this;
+  }
+
+  translate(v: V3): this {
+    return this.map((p) => add(p, v));
+  }
+
+  /** Rotate about the unit `axis` through `pivot` by `angle` radians (right-hand rule). */
+  rotate(axis: V3, angle: number, pivot: V3 = [0, 0, 0]): this {
+    return this.map((p) => add(rotateAbout(sub(p, pivot), axis, angle), pivot));
+  }
+
+  /** Scale about `pivot`. A negative determinant (mirroring) flips the winding back. */
+  scale(k: V3, pivot: V3 = [0, 0, 0]): this {
+    this.map((p) => [
+      pivot[0] + (p[0] - pivot[0]) * k[0],
+      pivot[1] + (p[1] - pivot[1]) * k[1],
+      pivot[2] + (p[2] - pivot[2]) * k[2],
+    ]);
+    if (k[0] * k[1] * k[2] < 0) this.flip();
+    return this;
+  }
+
+  /** Axis-aligned bounds, or null when empty. */
+  bounds(): { min: V3; max: V3 } | null {
+    const d = this.data;
+    if (d.length === 0) return null;
+    const min: V3 = [Infinity, Infinity, Infinity];
+    const max: V3 = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < d.length; i += 3) {
+      for (let k = 0; k < 3; k++) {
+        if (d[i + k] < min[k]) min[k] = d[i + k];
+        if (d[i + k] > max[k]) max[k] = d[i + k];
+      }
+    }
+    return { min, max };
   }
 
   /** Reverse the winding of every triangle. */
@@ -150,11 +185,19 @@ function key(x: number, y: number, z: number): string {
 }
 
 /**
- * Weld the soup into an indexed mesh with smooth normals. Faces meeting at a welded position
- * share a normal only when their face normals differ by less than `creaseDeg`.
+ * Weld several soups that form ONE smooth surface (e.g. the white and the grey part of a
+ * fuselage) into one indexed mesh per soup. Normals are computed across all of them, so a
+ * material boundary on a smooth surface does not show as a shading seam. Faces meeting at a
+ * welded position share a normal only when their face normals differ by less than `creaseDeg`.
+ * Positions are written relative to `origin` (the pivot of the node the mesh hangs on).
  */
-export function toIndexed(soup: Soup, creaseDeg: number, origin: V3 = [0, 0, 0]): IndexedMesh {
-  const d = soup.data;
+export function toIndexedGroup(soups: readonly Soup[], creaseDeg: number, origin: V3 = [0, 0, 0]): IndexedMesh[] {
+  const d: number[] = [];
+  const groupOfTri: number[] = [];
+  soups.forEach((s, g) => {
+    for (const v of s.data) d.push(v);
+    for (let t = 0; t < s.triangleCount; t++) groupOfTri.push(g);
+  });
   const triCount = d.length / 9;
   const faceNormal: V3[] = [];
   const cornerWeight: number[] = [];
@@ -183,10 +226,13 @@ export function toIndexed(soup: Soup, creaseDeg: number, origin: V3 = [0, 0, 0])
   }
 
   const cosCrease = Math.cos((creaseDeg * Math.PI) / 180);
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const indices = new Uint32Array(triCount * 3);
-  const vertexOf = new Map<string, number>();
+  const out = soups.map((s) => ({
+    positions: [] as number[],
+    normals: [] as number[],
+    indices: new Uint32Array(s.triangleCount * 3),
+    vertexOf: new Map<string, number>(),
+    cursor: 0,
+  }));
 
   for (let corner = 0; corner < triCount * 3; corner++) {
     const t = Math.floor(corner / 3);
@@ -198,16 +244,26 @@ export function toIndexed(soup: Soup, creaseDeg: number, origin: V3 = [0, 0, 0])
     }
     n = normalize(n);
     if (length(n) === 0) n = fn;
+    const o = out[groupOfTri[t]];
     const vk = `${positionId[corner]}|${Math.round(n[0] * 50)},${Math.round(n[1] * 50)},${Math.round(n[2] * 50)}`;
-    let v = vertexOf.get(vk);
+    let v = o.vertexOf.get(vk);
     if (v === undefined) {
-      v = positions.length / 3;
-      vertexOf.set(vk, v);
-      positions.push(d[corner * 3] - origin[0], d[corner * 3 + 1] - origin[1], d[corner * 3 + 2] - origin[2]);
-      normals.push(n[0], n[1], n[2]);
+      v = o.positions.length / 3;
+      o.vertexOf.set(vk, v);
+      o.positions.push(d[corner * 3] - origin[0], d[corner * 3 + 1] - origin[1], d[corner * 3 + 2] - origin[2]);
+      o.normals.push(n[0], n[1], n[2]);
     }
-    indices[corner] = v;
+    o.indices[o.cursor++] = v;
   }
 
-  return { positions: new Float32Array(positions), normals: new Float32Array(normals), indices };
+  return out.map((o) => ({
+    positions: new Float32Array(o.positions),
+    normals: new Float32Array(o.normals),
+    indices: o.indices,
+  }));
+}
+
+/** Weld one soup into an indexed mesh with smooth normals (see `toIndexedGroup`). */
+export function toIndexed(soup: Soup, creaseDeg: number, origin: V3 = [0, 0, 0]): IndexedMesh {
+  return toIndexedGroup([soup], creaseDeg, origin)[0];
 }

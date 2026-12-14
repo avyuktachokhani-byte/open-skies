@@ -4,7 +4,7 @@
  */
 import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
-import type { KeyPresence, WorldMode, WorldNotice } from '@/engine/world/modes';
+import type { WorldMode, WorldNotice } from '@/engine/world/modes';
 import type { QualityChoice } from '@/engine/world/quality';
 
 /**
@@ -12,7 +12,7 @@ import type { QualityChoice } from '@/engine/world/quality';
  *  idle     nothing started (also the server-rendered state)
  *  engine   downloading the engine code
  *  viewer   creating the WebGL scene
- *  scenery  starting the world mode (keys, root tileset, terrain, imagery)
+ *  scenery  starting the world mode (first terrain tile, imagery, scenery layers)
  *  tiles    waiting for the first view to finish loading
  *  ready    the world is on screen
  */
@@ -24,10 +24,8 @@ export interface WorldState {
   progress: number;
   /** Active world mode, or null before one has started. */
   mode: WorldMode | null;
-  /** Set when the world fell back to a lower mode; explains why in plain language. */
+  /** Set when real scenery (or only its satellite imagery) was lost; explains why in plain language. */
   notice: WorldNotice | null;
-  /** Which scenery keys the build was given. */
-  keys: KeyPresence;
   /** Graphics quality in effect. `autoLevel` is the automatic controller's notch (0 = full), null for fixed tiers. */
   quality: { choice: QualityChoice; autoLevel: number | null };
   /** Set when the engine stopped because of an unrecoverable error (shown with a retry button). */
@@ -39,7 +37,6 @@ export const INITIAL_WORLD_STATE: WorldState = {
   progress: 0,
   mode: null,
   notice: null,
-  keys: { google: false, ion: false },
   quality: { choice: 'auto', autoLevel: null },
   fatalError: null,
 };

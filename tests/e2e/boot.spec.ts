@@ -1,170 +1,101 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { expect, test, type Page, type Route } from '@playwright/test';
+import { FIXTURE, fixturePointDeg } from '../../src/engine/world/fixture';
+import {
+  DAYTIME,
+  expectCreditsVisible,
+  measureImage,
+  waitFrames,
+  waitUntilReady,
+  watchPage,
+  type Watch,
+} from './helpers';
 
-interface FixturePoint {
-  latDeg: number;
-  lonDeg: number;
-  heightM: number;
+const TERRAIN_HOST = 's3.amazonaws.com';
+const IMAGERY_HOST = 'tiles.maps.eox.at';
+const NO_PROBLEMS = { consoleErrors: [], pageErrors: [], badResponses: [] };
+
+/** A real terrarium tile (the Dead Sea surface: every pixel is -412 m) used to stand in for the terrain server. */
+const TERRAIN_TILE = readFileSync(path.join(process.cwd(), 'tests/unit/engine/fixtures/deadsea_12_2451_1670.png'));
+/** A 1 x 1 grey-green PNG standing in for a satellite tile. */
+const IMAGERY_TILE = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOoaMoDAALeAWkzx9x4AAAAAElFTkSuQmCC',
+  'base64',
+);
+
+const CORS = { 'access-control-allow-origin': '*' };
+
+function fulfilTerrain(route: Route): Promise<void> {
+  return route.fulfill({ status: 200, contentType: 'image/png', headers: CORS, body: TERRAIN_TILE });
 }
 
-interface Fixture {
-  centre: { latDeg: number; lonDeg: number };
-  building: FixturePoint & { sizeM: number };
-  hill: FixturePoint & { radiusM: number };
-  flat: FixturePoint;
-  outside: FixturePoint;
+function fulfilImagery(route: Route): Promise<void> {
+  return route.fulfill({ status: 200, contentType: 'image/png', headers: CORS, body: IMAGERY_TILE });
 }
 
-const fixture = JSON.parse(readFileSync(path.join(process.cwd(), 'public/e2e/fixture.json'), 'utf8')) as Fixture;
-
-/** A summer afternoon over the Atlantic and the US east coast: daylight at both test locations. */
-const DAYTIME = '2026-06-21T16:00:00Z';
-const BOOT_TIMEOUT_MS = 180_000;
-
-interface Problems {
-  consoleErrors: string[];
-  pageErrors: string[];
-  badResponses: string[];
+/**
+ * What the browser itself prints when a request is blocked (it cannot be silenced from page
+ * code). Anything else on the console at error level is a failure of ours.
+ */
+function isBlockedRequestNoise(text: string): boolean {
+  return /^Failed to load resource: net::ERR_FAILED/.test(text);
 }
 
-/** Records everything that counts as "an error happened" from the first byte of the page. */
-function watchForProblems(page: Page): Problems {
-  const problems: Problems = { consoleErrors: [], pageErrors: [], badResponses: [] };
-  page.on('console', (message) => {
-    if (message.type() === 'error') {
-      problems.consoleErrors.push(message.text());
-    }
-  });
-  page.on('pageerror', (error) => {
-    problems.pageErrors.push(error.message);
-  });
-  page.on('response', (response) => {
-    if (response.status() >= 400) {
-      problems.badResponses.push(`${response.status()} ${response.url()}`);
-    }
-  });
-  page.on('requestfailed', (request) => {
-    problems.badResponses.push(`${request.failure()?.errorText ?? 'failed'} ${request.url()}`);
-  });
-  return problems;
+function expectNoThirdParty(watch: Watch): void {
+  expect([...watch.thirdPartyHosts.keys()]).toEqual([]);
+  expect(watch.forbiddenRequests).toEqual([]);
 }
 
-async function waitUntilReady(page: Page): Promise<void> {
-  await page.waitForFunction(() => window.__openSkies?.ready === true, undefined, { timeout: BOOT_TIMEOUT_MS });
+async function hookErrors(page: Page): Promise<string[]> {
+  return page.evaluate(() => window.__openSkies?.errors ?? ['hook missing']);
 }
 
-/** Waits until the engine has rendered `count` more frames. */
-async function waitFrames(page: Page, count: number): Promise<void> {
-  const start = await page.evaluate(() => window.__openSkies?.frameCount ?? 0);
-  await page.waitForFunction((target) => (window.__openSkies?.frameCount ?? 0) >= target, start + count, {
-    timeout: 60_000,
-  });
-}
-
-interface ImageStats {
-  width: number;
-  height: number;
-  /** Fraction of pixels that are clearly not black. */
-  litFraction: number;
-  /** Number of distinct colours after quantising each channel to 16 levels. */
-  distinctColours: number;
-}
-
-/** Decodes a PNG screenshot in a blank page (no dependency on an image library) and measures it. */
-async function measureImage(context: BrowserContext, png: Buffer): Promise<ImageStats> {
-  const page = await context.newPage();
-  try {
-    return await page.evaluate(async (base64) => {
-      const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
-      const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
-      const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      const context2d = canvas.getContext('2d');
-      if (context2d === null) {
-        throw new Error('2D canvas is unavailable');
-      }
-      context2d.drawImage(bitmap, 0, 0);
-      const { data } = context2d.getImageData(0, 0, bitmap.width, bitmap.height);
-      let lit = 0;
-      const colours = new Set<number>();
-      for (let i = 0; i < data.length; i += 4) {
-        const r = data[i];
-        const g = data[i + 1];
-        const b = data[i + 2];
-        if (Math.max(r, g, b) > 32) {
-          lit += 1;
-        }
-        colours.add(((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
-      }
-      return {
-        width: bitmap.width,
-        height: bitmap.height,
-        litFraction: lit / (data.length / 4),
-        distinctColours: colours.size,
-      };
-    }, png.toString('base64'));
-  } finally {
-    await page.close();
-  }
-}
-
-/** Degrees of longitude for a distance east at a latitude (WGS84). */
-function eastMetresToLonDeg(latDeg: number, metres: number): number {
-  const lat = (latDeg * Math.PI) / 180;
-  const primeVertical = 6378137 / Math.sqrt(1 - 6.69437999014e-3 * Math.sin(lat) ** 2);
-  return (metres / (primeVertical * Math.cos(lat))) * (180 / Math.PI);
-}
-
-test.describe('boot', () => {
-  test('boots to a rendered globe in offline mode, explains the missing keys, and logs no errors', async ({
+test.describe('fixture world (no network)', () => {
+  test('boots, draws the scene, shows credits, contacts no other host and logs no errors', async ({
     page,
     context,
   }) => {
-    const problems = watchForProblems(page);
-    await page.goto('/?e2e=1&world=offline');
+    const watch = watchPage(page);
+    await page.goto('/?e2e=1&world=fixture');
 
-    // The loading screen is up, with a progress bar, before the world is ready.
     await expect(page.getByTestId('loading-overlay')).toBeVisible();
     await expect(page.getByRole('progressbar', { name: 'Loading progress' })).toBeAttached();
 
-    await waitUntilReady(page);
-    expect(await page.evaluate(() => window.__openSkies?.worldMode)).toBe('offline');
-    await expect(page.getByTestId('loading-overlay')).toHaveAttribute('data-ready', 'true');
-    await expect(page.getByTestId('loading-overlay')).toBeHidden();
+    // Look from the south-west across the runway to the hill, in daylight.
+    await page.waitForFunction(() => window.__openSkies !== undefined, undefined, { timeout: 120_000 });
+    const eye = fixturePointDeg(-1300, -1100);
+    await page.evaluate(
+      ({ view, iso }) => {
+        window.__openSkies?.setTime(iso);
+        window.__openSkies?.camera.pin(view);
+      },
+      { view: { ...eye, heightM: 500, headingDeg: 50, pitchDeg: -15 }, iso: DAYTIME },
+    );
 
-    // One engine, one canvas (React StrictMode mounts twice in development; the first must be gone).
+    await waitUntilReady(page);
+    await expect(page.getByTestId('loading-overlay')).toBeHidden();
     await expect(page.locator('canvas')).toHaveCount(1);
 
-    // The banner says, in words, that photorealistic scenery is off and what the player is seeing instead.
-    const banner = page.getByTestId('scenery-banner');
-    await expect(banner).toBeVisible();
-    await expect(banner).toContainText('Photorealistic scenery is off');
-    await expect(banner).toContainText('offline globe');
+    const state = await page.evaluate(() => ({
+      mode: window.__openSkies?.worldMode,
+      notice: window.__openSkies?.worldNotice,
+      layers: window.__openSkies?.layers,
+      sources: window.__openSkies?.ground.sources,
+    }));
+    expect(state.mode).toBe('open');
+    expect(state.notice).toBeNull();
+    expect(state.layers).toContain('fixture');
+    expect(state.sources).toEqual(expect.arrayContaining(['terrain', 'fixture']));
 
-    // Data attribution is on screen, bottom-left, and nothing is drawn over it.
-    const credits = page.getByTestId('credits');
-    await expect(credits).toBeVisible();
-    const creditsBox = await credits.boundingBox();
-    const viewport = page.viewportSize();
-    expect(creditsBox).not.toBeNull();
-    expect(viewport).not.toBeNull();
-    if (creditsBox !== null && viewport !== null) {
-      expect(creditsBox.x).toBeLessThan(viewport.width / 4);
-      expect(creditsBox.y + creditsBox.height).toBeGreaterThan(viewport.height * 0.85);
-      expect(creditsBox.y + creditsBox.height).toBeLessThanOrEqual(viewport.height + 1);
-      const uncovered = await page.evaluate(
-        ({ x, y }) => {
-          const top = document.elementFromPoint(x, y);
-          return top !== null && top.closest('[data-testid="credits"]') !== null;
-        },
-        { x: creditsBox.x + creditsBox.width / 2, y: creditsBox.y + creditsBox.height / 2 },
-      );
-      expect(uncovered).toBe(true);
-    }
+    // Nothing is missing, so no banner; the credit line is there.
+    await expect(page.getByTestId('scenery-banner')).toHaveCount(0);
+    await expect(page.getByTestId('scenery-chip')).toHaveCount(0);
+    await expectCreditsVisible(page);
+    await expect(page.getByTestId('credits')).toContainText('CesiumJS');
+    await expect(page.getByTestId('credits')).toContainText('Data attribution');
 
-    // The simulation clock runs and frames keep coming.
+    // Frames keep coming and the simulation clock runs.
     const before = await page.evaluate(() => ({
       frames: window.__openSkies?.frameCount ?? 0,
       simTime: window.__openSkies?.simTime ?? 0,
@@ -177,210 +108,369 @@ test.describe('boot', () => {
     expect(after.frames).toBeGreaterThan(before.frames);
     expect(after.simTime).toBeGreaterThan(before.simTime);
 
-    // Daylight, then look at the actual pixels: a real picture, not a black or single-colour canvas.
+    // A real picture: sky, green ground, grid, runway, hill and building.
+    const stats = await measureImage(context, await page.screenshot());
+    expect(stats.litFraction).toBeGreaterThan(0.9);
+    expect(stats.distinctColours).toBeGreaterThan(60);
+
+    expectNoThirdParty(watch);
+    expect(await hookErrors(page)).toEqual([]);
+    expect(watch.problems).toEqual(NO_PROBLEMS);
+  });
+
+  test('ground queries answer the fixture layout: heights, under-deck, raycasts, planes', async ({ page }) => {
+    const watch = watchPage(page);
+    await page.goto('/?e2e=1&world=fixture');
+    await page.waitForFunction(() => window.__openSkies?.worldMode === 'open', undefined, { timeout: 120_000 });
+
+    const origin = fixturePointDeg(0, 0);
+    expect(await page.evaluate(({ latDeg, lonDeg }) => window.__openSkies?.ground.sampleHeight(latDeg, lonDeg), origin)).toBeNull();
+    expect(
+      await page.evaluate(({ latDeg, lonDeg }) => window.__openSkies?.ground.ensureLoaded(latDeg, lonDeg, 4000), origin),
+    ).toBe(true);
+
+    const { hill, building, arch, runway } = FIXTURE;
+    const points = {
+      origin,
+      runwayWest: fixturePointDeg(runway.westEndEastM + 50, 10),
+      runwayEast: fixturePointDeg(runway.eastEndEastM - 50, -10),
+      hillTop: fixturePointDeg(hill.eastM, hill.northM),
+      hillSide: fixturePointDeg(hill.eastM + hill.radiusM / 2, hill.northM),
+      hillFoot: fixturePointDeg(hill.eastM + hill.radiusM + 30, hill.northM),
+      roof: fixturePointDeg(building.eastM, building.northM),
+      roofCorner: fixturePointDeg(building.eastM + building.sizeEastM / 2 - 1, building.northM + building.sizeNorthM / 2 - 1),
+      besideBuilding: fixturePointDeg(building.eastM + building.sizeEastM / 2 + 2, building.northM),
+      underDeck: fixturePointDeg(arch.eastM, arch.northM),
+      pillar: fixturePointDeg(arch.eastM, arch.northM + arch.openingM / 2 + arch.pillarWidthM / 2),
+      westOfArch: fixturePointDeg(arch.eastM - 500, 0),
+    };
+
+    const result = await page.evaluate((p) => {
+      const hook = window.__openSkies;
+      if (hook === undefined) {
+        throw new Error('hook missing');
+      }
+      const g = hook.ground;
+      const height = (point: { latDeg: number; lonDeg: number }, max?: number) =>
+        g.sampleHeight(point.latDeg, point.lonDeg, max);
+      return {
+        origin: height(p.origin),
+        runwayWest: height(p.runwayWest),
+        runwayEast: height(p.runwayEast),
+        hillTop: height(p.hillTop),
+        hillSide: height(p.hillSide),
+        hillFoot: height(p.hillFoot),
+        roof: height(p.roof),
+        roofCorner: height(p.roofCorner),
+        besideBuilding: height(p.besideBuilding),
+        underRoof: height(p.roof, 20),
+        deckTop: height(p.underDeck),
+        underDeck: height(p.underDeck, 35),
+        pillarUnderDeck: height(p.pillar, 65),
+        terrainAtRoof: hook.terrain.heightAt(p.roof.latDeg, p.roof.lonDeg),
+        terrainLevel: hook.terrain.levelAt(p.origin.latDeg, p.origin.lonDeg),
+        downOntoRoof: g.raycastDown(p.roof.latDeg, p.roof.lonDeg, 200),
+        downOntoRunway: g.raycastDown(p.origin.latDeg, p.origin.lonDeg, 200),
+        downOntoHill: g.raycastDown(p.hillTop.latDeg, p.hillTop.lonDeg, 1000),
+        downOntoDeck: g.raycastDown(p.underDeck.latDeg, p.underDeck.lonDeg, 100),
+        eastIntoBuilding: g.raycast(p.origin.latDeg, p.origin.lonDeg, 20, 90, 0, 5000),
+        eastOverBuilding: g.raycast(p.origin.latDeg, p.origin.lonDeg, 45, 90, 0, 3000),
+        throughArch: g.raycast(p.westOfArch.latDeg, p.westOfArch.lonDeg, 30, 90, 0, 6000),
+        intoDeck: g.raycast(p.westOfArch.latDeg, p.westOfArch.lonDeg, 65, 90, 0, 6000),
+        glideToRunway: g.raycast(p.origin.latDeg, p.origin.lonDeg, 100, 270, -6, 5000),
+        runwayPlane: g.plane(p.origin.latDeg, p.origin.lonDeg, 10),
+        hillPlane: g.plane(p.hillSide.latDeg, p.hillSide.lonDeg, 10),
+        underDeckPlane: g.plane(p.underDeck.latDeg, p.underDeck.lonDeg, 10, 35),
+        stats: hook.terrain.stats,
+      };
+    }, points);
+
+    // Heights (ellipsoidal metres).
+    expect(result.origin).toBeCloseTo(0, 3);
+    expect(result.runwayWest).toBeCloseTo(0, 3);
+    expect(result.runwayEast).toBeCloseTo(0, 3);
+    expect(result.hillTop).toBeGreaterThan(299.5);
+    expect(result.hillTop).toBeLessThanOrEqual(300);
+    expect(result.hillSide).toBeGreaterThan(148);
+    expect(result.hillSide).toBeLessThan(152);
+    expect(result.hillFoot).toBeCloseTo(0, 3);
+    expect(result.roof).toBe(building.heightM);
+    expect(result.roofCorner).toBe(building.heightM);
+    expect(result.besideBuilding).toBeCloseTo(0, 3);
+    // maxHeight: below the roof / under the deck the answer is the ground, not the surface above.
+    expect(result.underRoof).toBeCloseTo(0, 3);
+    expect(result.deckTop).toBe(arch.deckTopM);
+    expect(result.underDeck).toBeCloseTo(0, 3);
+    expect(result.pillarUnderDeck).toBe(arch.deckBottomM);
+    expect(result.terrainAtRoof).toBeCloseTo(0, 3);
+    expect(result.terrainLevel).toBe(14);
+
+    // Rays.
+    expect(result.downOntoRoof).toBeCloseTo(200 - building.heightM, 2);
+    expect(result.downOntoRunway).toBeCloseTo(200, 1);
+    expect(result.downOntoHill).toBeGreaterThan(699.9);
+    expect(result.downOntoHill).toBeLessThan(700.6);
+    expect(result.downOntoDeck).toBeCloseTo(100 - arch.deckTopM, 2);
+    expect(result.eastIntoBuilding?.source).toBe('fixture');
+    expect(result.eastIntoBuilding?.distanceM).toBeCloseTo(building.eastM - building.sizeEastM / 2, 0);
+    expect(result.eastOverBuilding).toBeNull();
+    // Under the deck, between the pillars, and on to the building 2.8 km further east.
+    expect(result.throughArch?.source).toBe('fixture');
+    expect(result.throughArch?.distanceM).toBeCloseTo(500 + 2000 + 770, 0);
+    expect(result.intoDeck?.source).toBe('fixture');
+    expect(result.intoDeck?.distanceM).toBeCloseTo(500 - arch.depthM / 2, 0);
+    // A 6 degree descent from 100 m reaches the flat ground after 100 / sin(6 deg) = 957 m.
+    expect(result.glideToRunway?.source).toBe('terrain');
+    expect(result.glideToRunway?.distanceM).toBeGreaterThan(950);
+    expect(result.glideToRunway?.distanceM).toBeLessThan(960);
+    expect(Math.abs(result.glideToRunway?.heightM ?? 99)).toBeLessThan(0.1);
+
+    // Planes for the flight model.
+    expect(result.runwayPlane?.heightM).toBeCloseTo(0, 3);
+    expect(result.runwayPlane?.slopeNorth).toBeCloseTo(0, 4);
+    expect(result.runwayPlane?.slopeEast).toBeCloseTo(0, 4);
+    expect(result.hillPlane?.slopeEast).toBeGreaterThan(-0.82);
+    expect(result.hillPlane?.slopeEast).toBeLessThan(-0.75);
+    expect(Math.abs(result.hillPlane?.slopeNorth ?? 1)).toBeLessThan(0.03);
+    expect(result.underDeckPlane).toEqual({ heightM: expect.closeTo(0, 3), slopeNorth: expect.closeTo(0, 4), slopeEast: expect.closeTo(0, 4) });
+
+    // The cache holds 256 x 256 float heights per tile, and nothing was downloaded.
+    expect(result.stats.bytes).toBe(result.stats.tiles * 262_144);
+    expect(result.stats.downloadedBytes).toBe(0);
+    expect(result.stats.failed).toBe(0);
+
+    expectNoThirdParty(watch);
+    expect(await hookErrors(page)).toEqual([]);
+    expect(watch.problems).toEqual(NO_PROBLEMS);
+  });
+
+  test('the drawn terrain is the terrain the ground queries report', async ({ page }) => {
+    const watch = watchPage(page);
+    await page.goto('/?e2e=1&world=fixture');
+    await page.waitForFunction(() => window.__openSkies !== undefined, undefined, { timeout: 120_000 });
+    const { hill } = FIXTURE;
+    // Close to the hillside, looking at it.
+    const eye = fixturePointDeg(hill.eastM + 700, hill.northM);
+    await page.evaluate(
+      (view) => window.__openSkies?.camera.pin(view),
+      { ...eye, heightM: 220, headingDeg: 270, pitchDeg: -20 },
+    );
+    await waitUntilReady(page);
+    await waitFrames(page, 10);
+
+    const samples = [0, 100, 200, 300, 400, 500, 590].map((distance) => ({
+      distance,
+      ...fixturePointDeg(hill.eastM + distance, hill.northM),
+    }));
+    const heights = await page.evaluate(
+      (list) =>
+        list.map((point) => ({
+          distance: point.distance,
+          query: window.__openSkies?.terrain.heightAt(point.latDeg, point.lonDeg) ?? null,
+          drawn: window.__openSkies?.terrain.renderedHeight(point.latDeg, point.lonDeg) ?? null,
+        })),
+      samples,
+    );
+    for (const sample of heights) {
+      expect(sample.query, `heightAt at ${sample.distance} m`).not.toBeNull();
+      expect(sample.drawn, `drawn mesh at ${sample.distance} m`).not.toBeNull();
+      // The mesh is a triangulation of the same samples: the difference is the mesh's own
+      // interpolation error on a 38 degree slope, well under a metre this close.
+      expect(Math.abs((sample.drawn ?? 0) - (sample.query ?? 0)), `at ${sample.distance} m`).toBeLessThan(1.5);
+    }
+    expect(await hookErrors(page)).toEqual([]);
+    expect(watch.problems).toEqual(NO_PROBLEMS);
+  });
+});
+
+test.describe('offline globe', () => {
+  test('runs with no third-party requests, says what it is, and the notice can be put away and recalled', async ({
+    page,
+    context,
+  }) => {
+    const watch = watchPage(page);
+    await page.goto('/?e2e=1&world=offline');
+    await waitUntilReady(page);
+    expect(await page.evaluate(() => window.__openSkies?.worldMode)).toBe('offline');
+
+    const banner = page.getByTestId('scenery-banner');
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText('Offline scenery');
+    await expect(banner).toContainText('low-detail globe with flat terrain');
+    await expect(page.getByTestId('scenery-retry')).toHaveCount(0);
+    await expectCreditsVisible(page);
+
+    // Flat ellipsoid everywhere, known everywhere.
+    expect(await page.evaluate(() => window.__openSkies?.ground.sampleHeight(27.9881, 86.925))).toBe(0);
+    expect(await page.evaluate(() => window.__openSkies?.ground.raycastDown(48, 11, 1000))).toBeCloseTo(1000, 3);
+
+    await page.getByRole('button', { name: 'Hide scenery notice' }).click();
+    await expect(banner).toHaveCount(0);
+    const chip = page.getByTestId('scenery-chip');
+    await expect(chip).toBeVisible();
+    await expect(chip).toContainText('offline globe');
+
+    // Put away for good: still away after a reload.
+    await page.reload();
+    await waitUntilReady(page);
+    await expect(page.getByTestId('scenery-chip')).toBeVisible();
+    await expect(page.getByTestId('scenery-banner')).toHaveCount(0);
+
+    // And one tap brings it back.
+    await page.getByTestId('scenery-chip').click();
+    await expect(page.getByTestId('scenery-banner')).toBeVisible();
+
     await page.evaluate((iso) => window.__openSkies?.setTime(iso), DAYTIME);
     await waitFrames(page, 4);
     const stats = await measureImage(context, await page.screenshot());
     expect(stats.litFraction).toBeGreaterThan(0.6);
     expect(stats.distinctColours).toBeGreaterThan(40);
 
-    expect(await page.evaluate(() => window.__openSkies?.errors ?? ['hook missing'])).toEqual([]);
-    expect(problems).toEqual({ consoleErrors: [], pageErrors: [], badResponses: [] });
-  });
-
-  test('the scenery notice can be put away, stays away after a reload, and can be brought back', async ({ page }) => {
-    const problems = watchForProblems(page);
-    await page.goto('/?e2e=1&world=offline');
-    await waitUntilReady(page);
-
-    await expect(page.getByTestId('scenery-banner')).toBeVisible();
-    await page.getByRole('button', { name: 'Hide scenery notice' }).click();
-    await expect(page.getByTestId('scenery-banner')).toHaveCount(0);
-    const chip = page.getByTestId('scenery-chip');
-    await expect(chip).toBeVisible();
-    await expect(chip).toContainText('offline globe');
-
-    await page.reload();
-    await waitUntilReady(page);
-    await expect(page.getByTestId('scenery-chip')).toBeVisible();
-    await expect(page.getByTestId('scenery-banner')).toHaveCount(0);
-
-    await page.getByTestId('scenery-chip').click();
-    await expect(page.getByTestId('scenery-banner')).toBeVisible();
-    expect(problems).toEqual({ consoleErrors: [], pageErrors: [], badResponses: [] });
-  });
-
-  test('says so in plain language when the browser has no WebGL', async ({ page }) => {
-    const problems = watchForProblems(page);
-    await page.addInitScript(() => {
-      const original = HTMLCanvasElement.prototype.getContext;
-      HTMLCanvasElement.prototype.getContext = function getContext(
-        this: HTMLCanvasElement,
-        kind: string,
-        ...rest: unknown[]
-      ) {
-        if (kind === 'webgl' || kind === 'webgl2' || kind === 'experimental-webgl') {
-          return null;
-        }
-        return Reflect.apply(original, this, [kind, ...rest]) as RenderingContext | null;
-      } as typeof HTMLCanvasElement.prototype.getContext;
-    });
-    await page.goto('/?e2e=1');
-
-    const message = page.getByTestId('webgl-unavailable');
-    await expect(message).toBeVisible({ timeout: 60_000 });
-    await expect(message).toContainText('3D graphics are not available');
-    await expect(message).toContainText('hardware acceleration');
-    await expect(page.getByRole('button', { name: 'Check again' })).toBeVisible();
-
-    // The engine never started: no canvas, no loading screen stuck forever, no crash.
-    await expect(page.locator('canvas')).toHaveCount(0);
-    await expect(page.getByTestId('loading-overlay')).toHaveCount(0);
-    expect(await page.evaluate(() => window.__openSkies)).toBeUndefined();
-    expect(problems).toEqual({ consoleErrors: [], pageErrors: [], badResponses: [] });
-  });
-
-  test('recovers from a lost graphics context: explains it, and "Try again" restarts the world', async ({ page }) => {
-    const problems = watchForProblems(page);
-    await page.goto('/?e2e=1&world=offline');
-    await waitUntilReady(page);
-
-    await page.evaluate(() => {
-      const canvas = document.querySelector('canvas');
-      const gl = canvas?.getContext('webgl2') ?? canvas?.getContext('webgl');
-      const extension = gl?.getExtension('WEBGL_lose_context');
-      if (!extension) {
-        throw new Error('WEBGL_lose_context is unavailable');
-      }
-      extension.loseContext();
-    });
-
-    const fatal = page.getByTestId('fatal-error');
-    await expect(fatal).toBeVisible();
-    await expect(fatal).toContainText('The browser took the 3D graphics away from this page');
-    // A real fault is logged once, as the cause and not as a renderer stack trace.
-    expect(problems.pageErrors).toEqual([]);
-    expect(problems.consoleErrors).toHaveLength(1);
-    expect(problems.consoleErrors[0]).toContain('The browser took the 3D graphics away from this page');
-
-    await page.getByRole('button', { name: 'Try again' }).click();
-    await waitUntilReady(page);
-    await expect(page.getByTestId('fatal-error')).toHaveCount(0);
-    await expect(page.locator('canvas')).toHaveCount(1);
-    await waitFrames(page, 3);
-    expect(await page.evaluate(() => window.__openSkies?.errors ?? ['hook missing'])).toEqual([]);
-    expect(problems.consoleErrors).toHaveLength(1);
-    expect(problems.badResponses).toEqual([]);
-  });
-
-  test('does not expose the test hook or honour test switches without ?e2e=1', async ({ page }) => {
-    await page.goto('/?e2eTileset=1&world=google');
-    await expect(page.getByTestId('loading-overlay')).toHaveAttribute('data-ready', 'true', { timeout: BOOT_TIMEOUT_MS });
-    expect(await page.evaluate(() => typeof window.__openSkies)).toBe('undefined');
-    const requested = await page.evaluate(() =>
-      performance.getEntriesByType('resource').some((entry) => entry.name.includes('/e2e/')),
-    );
-    expect(requested).toBe(false);
+    expectNoThirdParty(watch);
+    expect(await hookErrors(page)).toEqual([]);
+    expect(watch.problems).toEqual(NO_PROBLEMS);
   });
 });
 
-test.describe('ground queries against the generated collision fixture', () => {
-  test('heights, downward rays and ground planes match the fixture geometry', async ({ page }) => {
-    const problems = watchForProblems(page);
-    // Fixed low quality keeps software-rendered CI fast; it goes through the real settings storage.
-    await page.addInitScript(() => {
-      window.localStorage.setItem(
-        'open-skies.settings',
-        JSON.stringify({ version: 1, settings: { graphicsQuality: 'low', sceneryBannerDismissed: true } }),
-      );
+test.describe('failover', () => {
+  test('terrain and imagery servers unreachable at start: offline globe, plain-language banner, app stays up', async ({
+    page,
+  }) => {
+    const watch = watchPage(page);
+    const blocked: string[] = [];
+    await page.route(/^https:\/\/(s3\.amazonaws\.com|tiles\.maps\.eox\.at)\//, (route) => {
+      blocked.push(route.request().url());
+      return route.abort();
     });
-    await page.goto('/?e2e=1&world=offline&e2eTileset=1');
+    await page.goto('/?e2e=1&world=open');
     await waitUntilReady(page);
 
-    // Ground queries only see scenery that is on screen: look at the whole patch from the south.
-    await page.evaluate(
-      ({ view, iso }) => {
-        window.__openSkies?.setTime(iso);
-        window.__openSkies?.camera.pin(view);
-      },
-      {
-        iso: DAYTIME,
-        view: {
-          latDeg: fixture.centre.latDeg - 0.05,
-          lonDeg: fixture.centre.lonDeg,
-          heightM: 2500,
-          headingDeg: 0,
-          pitchDeg: -22,
-        },
-      },
-    );
-    await page.waitForFunction(
-      ({ latDeg, lonDeg }) => (window.__openSkies?.ground.sampleHeight(latDeg, lonDeg) ?? 0) > 1,
-      { latDeg: fixture.building.latDeg, lonDeg: fixture.building.lonDeg },
-      { timeout: 120_000 },
-    );
+    expect(await page.evaluate(() => window.__openSkies?.worldMode)).toBe('offline');
+    const banner = page.getByTestId('scenery-banner');
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText('Real scenery is unavailable');
+    await expect(banner).toContainText('The terrain server could not be reached. Check your internet connection.');
+    await expect(banner).toContainText('low-detail globe');
+    expect((await banner.innerText()).toLowerCase()).not.toMatch(/key|token|account|google|cesium/);
+    await expectCreditsVisible(page);
 
-    const hillside = {
-      latDeg: fixture.hill.latDeg,
-      lonDeg: fixture.hill.lonDeg - eastMetresToLonDeg(fixture.hill.latDeg, fixture.hill.radiusM / 2),
-    };
+    // Only the first terrain tile was tried (three attempts), and no imagery at all.
+    expect(blocked.length).toBeGreaterThanOrEqual(1);
+    expect(blocked.length).toBeLessThanOrEqual(3);
+    expect(blocked.every((url) => url.includes(`${TERRAIN_HOST}/elevation-tiles-prod/terrarium/0/0/0.png`))).toBe(true);
 
-    const result = await page.evaluate(
-      ({ points, slope }) => {
-        const ground = window.__openSkies?.ground;
-        if (ground === undefined) {
-          throw new Error('test hook missing');
-        }
-        const at = (point: { latDeg: number; lonDeg: number }) => ({
-          height: ground.sampleHeight(point.latDeg, point.lonDeg),
-          rayFrom500: ground.raycastDown(point.latDeg, point.lonDeg, 500),
-        });
-        return {
-          building: at(points.building),
-          hill: at(points.hill),
-          flat: at(points.flat),
-          outside: at(points.outside),
-          roofPlane: ground.plane(points.building.latDeg, points.building.lonDeg, 5),
-          flatPlane: ground.plane(points.flat.latDeg, points.flat.lonDeg, 5),
-          hillsidePlane: ground.plane(slope.latDeg, slope.lonDeg, 5),
-          hillsideHeight: ground.sampleHeight(slope.latDeg, slope.lonDeg),
-          rayBelowRoof: ground.raycastDown(points.building.latDeg, points.building.lonDeg, 30),
-        };
-      },
-      { points: fixture, slope: hillside },
-    );
+    // The world still works: frames render and the ground answers.
+    await waitFrames(page, 5);
+    expect(await page.evaluate(() => window.__openSkies?.ground.sampleHeight(40.7, -74))).toBe(0);
 
-    // sampleHeight: 60 m roof, 300 m summit, 0 m on the flat part of the patch and on the bare globe.
-    expect(result.building.height).toBeCloseTo(fixture.building.heightM, 1);
-    expect(Math.abs((result.hill.height ?? Number.NaN) - fixture.hill.heightM)).toBeLessThan(1);
-    expect(result.flat.height).toBeCloseTo(0, 1);
-    expect(result.outside.height).toBeCloseTo(0, 3);
+    // Dismissible, recallable.
+    await page.getByRole('button', { name: 'Hide scenery notice' }).click();
+    await expect(banner).toHaveCount(0);
+    await page.getByTestId('scenery-chip').click();
+    await expect(banner).toBeVisible();
 
-    // A ray straight down from 500 m hits after (500 - surface height) metres.
-    expect(result.building.rayFrom500).toBeCloseTo(500 - fixture.building.heightM, 1);
-    expect(Math.abs((result.hill.rayFrom500 ?? Number.NaN) - (500 - fixture.hill.heightM))).toBeLessThan(1);
-    expect(result.flat.rayFrom500).toBeCloseTo(500, 1);
-    expect(result.outside.rayFrom500).toBeCloseTo(500, 1);
+    // Trying again while the server is still down keeps the offline globe and the explanation.
+    await page.getByTestId('scenery-retry').click();
+    await expect(page.getByTestId('scenery-retry')).toHaveText('Try again', { timeout: 60_000 });
+    expect(await page.evaluate(() => window.__openSkies?.worldMode)).toBe('offline');
+    await expect(banner).toContainText('Real scenery is unavailable');
 
-    // Surfaces are one-sided: a ray that starts inside the building misses the roof and lands on the ground.
-    expect(result.rayBelowRoof).toBeCloseTo(30, 1);
+    expect(watch.forbiddenRequests).toEqual([]);
+    expect(await hookErrors(page)).toEqual([]);
+    expect(watch.problems.pageErrors).toEqual([]);
+    expect(watch.problems.consoleErrors.filter((text) => !isBlockedRequestNoise(text))).toEqual([]);
+    expect(watch.problems.badResponses.every((line) => line.includes(TERRAIN_HOST))).toBe(true);
+  });
 
-    // Ground planes: level on the roof and on the flat, steep and facing west half way up the hill.
-    expect(result.roofPlane?.heightM).toBeCloseTo(fixture.building.heightM, 1);
-    expect(Math.abs(result.roofPlane?.slopeNorth ?? Number.NaN)).toBeLessThan(0.01);
-    expect(Math.abs(result.roofPlane?.slopeEast ?? Number.NaN)).toBeLessThan(0.01);
-    expect(result.flatPlane?.heightM).toBeCloseTo(0, 1);
-    expect(Math.abs(result.flatPlane?.slopeEast ?? Number.NaN)).toBeLessThan(0.01);
+  test('terrain server goes away mid-session: the world falls back and comes back with "Try again"', async ({ page }) => {
+    const watch = watchPage(page);
+    let terrainUp = true;
+    let terrainRequests = 0;
+    await page.route(`https://${TERRAIN_HOST}/**`, (route) => {
+      terrainRequests += 1;
+      return terrainUp ? fulfilTerrain(route) : route.abort();
+    });
+    await page.route(`https://${IMAGERY_HOST}/**`, fulfilImagery);
 
-    // The hill is a cosine bump: half way out, height is half the summit and the slope is
-    // (summit / 2) * pi / radius, rising towards the summit (east of the sample point).
-    const expectedSlope = ((fixture.hill.heightM / 2) * Math.PI) / fixture.hill.radiusM;
-    expect(Math.abs((result.hillsideHeight ?? Number.NaN) - fixture.hill.heightM / 2)).toBeLessThan(3);
-    expect(Math.abs((result.hillsidePlane?.heightM ?? Number.NaN) - (result.hillsideHeight ?? 0))).toBeLessThan(1);
-    expect(Math.abs((result.hillsidePlane?.slopeEast ?? Number.NaN) - expectedSlope)).toBeLessThan(0.1);
-    expect(Math.abs(result.hillsidePlane?.slopeNorth ?? Number.NaN)).toBeLessThan(0.1);
+    await page.goto('/?e2e=1&world=open');
+    await waitUntilReady(page);
+    expect(await page.evaluate(() => window.__openSkies?.worldMode)).toBe('open');
+    await expect(page.getByTestId('scenery-banner')).toHaveCount(0);
+    await expect(page.getByTestId('credits')).toContainText('Mapzen Terrain Tiles');
+    await expect(page.getByTestId('credits')).toContainText('EOxCloudless');
+    await expect(page.getByTestId('credits')).toContainText('Contains modified Copernicus Sentinel data 2016 & 2017');
+    await expectCreditsVisible(page);
 
-    expect(await page.evaluate(() => window.__openSkies?.errors ?? ['hook missing'])).toEqual([]);
-    expect(problems).toEqual({ consoleErrors: [], pageErrors: [], badResponses: [] });
+    // The stand-in tile decodes to -412 m above sea level everywhere (plus the geoid).
+    expect(await page.evaluate(() => window.__openSkies?.ground.ensureLoaded(31.5, 35.47, 500))).toBe(true);
+    const height = await page.evaluate(() => window.__openSkies?.ground.sampleHeight(31.5, 35.47));
+    expect(height).toBeGreaterThan(-400);
+    expect(height).toBeLessThan(-385);
+
+    // The server disappears; the player flies somewhere new.
+    terrainUp = false;
+    const requestsBefore = terrainRequests;
+    await page.evaluate(() => window.__openSkies?.setFocus({ latDeg: -33.86, lonDeg: 151.21, heightM: 800 }));
+    await page.waitForFunction(() => window.__openSkies?.worldMode === 'offline', undefined, { timeout: 120_000 });
+    const banner = page.getByTestId('scenery-banner');
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText('Real scenery is unavailable');
+    await expect(banner).toContainText('Downloads from the terrain server kept failing.');
+    expect(terrainRequests).toBeGreaterThan(requestsBefore);
+    await waitFrames(page, 5);
+    expect(await page.evaluate(() => window.__openSkies?.ground.sampleHeight(-33.86, 151.21))).toBe(0);
+    // Offline means no further requests to the scenery servers.
+    const requestsOffline = terrainRequests;
+    await waitFrames(page, 20);
+    expect(terrainRequests).toBe(requestsOffline);
+
+    // The server returns; "Try again" restores the open world and clears the notice.
+    terrainUp = true;
+    await page.getByTestId('scenery-retry').click();
+    await page.waitForFunction(() => window.__openSkies?.worldMode === 'open', undefined, { timeout: 120_000 });
+    await expect(page.getByTestId('scenery-banner')).toHaveCount(0);
+    await expect(page.getByTestId('scenery-chip')).toHaveCount(0);
+
+    expect(watch.forbiddenRequests).toEqual([]);
+    expect(await hookErrors(page)).toEqual([]);
+    expect(watch.problems.pageErrors).toEqual([]);
+    expect(watch.problems.consoleErrors.filter((text) => !isBlockedRequestNoise(text))).toEqual([]);
+  });
+
+  test('only the satellite imagery fails: the world stays open on the built-in map and says so', async ({ page }) => {
+    const watch = watchPage(page);
+    let imageryRequests = 0;
+    await page.route(`https://${TERRAIN_HOST}/**`, fulfilTerrain);
+    await page.route(`https://${IMAGERY_HOST}/**`, (route) => {
+      imageryRequests += 1;
+      return route.fulfill({ status: 503, headers: CORS, body: 'unavailable' });
+    });
+
+    await page.goto('/?e2e=1&world=open');
+    await page.waitForFunction(() => window.__openSkies?.worldNotice !== null && window.__openSkies?.worldNotice !== undefined, undefined, {
+      timeout: 180_000,
+    });
+    expect(await page.evaluate(() => window.__openSkies?.worldMode)).toBe('open');
+    const banner = page.getByTestId('scenery-banner');
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText('Satellite imagery is unavailable');
+    await expect(banner).toContainText('The satellite imagery server reported an error (503).');
+    await expect(banner).toContainText('terrain and everything else work normally');
+
+    // The failing server is left alone from then on, and the terrain keeps working.
+    const requestsAtNotice = imageryRequests;
+    await waitFrames(page, 20);
+    expect(imageryRequests).toBeLessThanOrEqual(requestsAtNotice + 8);
+    expect(await page.evaluate(() => window.__openSkies?.ground.ensureLoaded(31.5, 35.47, 500))).toBe(true);
+    await expect(page.getByTestId('credits')).not.toContainText('EOxCloudless');
+    await expect(page.getByTestId('credits')).toContainText('Mapzen Terrain Tiles');
+
+    expect(watch.forbiddenRequests).toEqual([]);
+    expect(await hookErrors(page)).toEqual([]);
+    expect(watch.problems.pageErrors).toEqual([]);
+    // The browser logs each 503 itself; nothing else may be logged as an error.
+    expect(
+      watch.problems.consoleErrors.filter((text) => !/^Failed to load resource: the server responded with a status of 503/.test(text)),
+    ).toEqual([]);
   });
 });

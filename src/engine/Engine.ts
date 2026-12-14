@@ -5,7 +5,8 @@
  * (brief, Architecture 1). Each frame:
  *   1. accumulate real time and run fixed 1/120 s steps   -> subsystem.fixedStep(dt)
  *   2. per-frame update with the interpolation factor     -> subsystem.frame(dtReal, alpha)
- *   3. world housekeeping (quality controller, load progress)
+ *   3. world housekeeping (quality controller, terrain prefetch around world.focus, scenery
+ *      layers, load progress)
  *   4. viewer.resize() + viewer.render()
  *
  * SEAM for gameplay code: everything that simulates or draws (flight model, cameras, input,
@@ -13,7 +14,7 @@
  * Subsystems run in registration order, so register producers (input, physics) before
  * consumers (cameras), and whatever positions the camera last.
  */
-import { NO_E2E, parseE2EFlags, readWorldKeys, type E2EFlags, type WorldKeys } from '@/lib/config';
+import { NO_E2E, parseE2EFlags, type E2EFlags } from '@/lib/config';
 import { INITIAL_WORLD_STATE, worldStore } from '@/state/worldStore';
 import { installE2EHook, type OpenSkiesE2E } from './e2eHook';
 import { FixedStepLoop } from './loop';
@@ -43,8 +44,6 @@ export interface EngineOptions {
   creditContainer: HTMLElement;
   /** Element the attribution pop-up covers. Defaults to `container`. */
   creditViewport?: HTMLElement;
-  /** Scenery keys. Defaults to the NEXT_PUBLIC_* values baked into the build. */
-  keys?: WorldKeys;
   /** Test switches. Defaults to the ones parsed from the page URL (`?e2e=1...`). */
   e2e?: E2EFlags;
   /** Initial graphics quality. Defaults to 'auto'. */
@@ -96,7 +95,7 @@ export class Engine {
     // Surface render failures as exceptions from viewer.render() so the frame handler reports them.
     this.viewer.scene.rethrowRenderErrors = true;
 
-    this.world = new World(this.viewer, { keys: options.keys ?? readWorldKeys(), e2e });
+    this.world = new World(this.viewer, { e2e });
     if (options.quality !== undefined) {
       this.world.quality.setChoice(options.quality);
     }

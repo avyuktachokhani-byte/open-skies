@@ -1,34 +1,30 @@
 'use client';
 
 import { useState } from 'react';
-import { sceneryBanner, type WorldMode } from '@/engine/world/modes';
+import { sceneryBanner } from '@/engine/world/modes';
 import { updateSettings, useSettingsStore } from '@/state/settingsStore';
 import { useWorldStore } from '@/state/worldStore';
+import { useEngine } from './EngineContext';
 import styles from './shell.module.css';
 
-const CHIP_LABEL: Record<WorldMode, string> = {
-  google: 'Scenery: photorealistic',
-  ion: 'Scenery: basic terrain',
-  offline: 'Scenery: offline globe',
-};
-
 /**
- * Explains, in plain language, why photorealistic scenery is not showing (missing keys or a
- * failover). Dismissing it collapses it to a small chip that brings it back, so the
- * information is always one tap away. A new failover re-opens it.
+ * Says, in plain language, when real scenery is not showing (the servers it comes from could not
+ * be reached) and offers to try again. Dismissing it collapses it to a small chip that brings it
+ * back, so the information is always one tap away. A new failure re-opens it.
  */
 export function SceneryBanner() {
+  const engine = useEngine();
   const mode = useWorldStore((state) => state.mode);
   const notice = useWorldStore((state) => state.notice);
-  const keys = useWorldStore((state) => state.keys);
   const hydrated = useSettingsStore((state) => state.hydrated);
   const dismissedForGood = useSettingsStore((state) => state.sceneryBannerDismissed);
   const [dismissedNotice, setDismissedNotice] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
 
   if (mode === null || !hydrated) {
     return null;
   }
-  const banner = sceneryBanner(mode, keys, notice);
+  const banner = sceneryBanner(mode, notice);
   if (banner === null) {
     return null;
   }
@@ -48,10 +44,23 @@ export function SceneryBanner() {
         }}
       >
         <WarningGlyph />
-        {CHIP_LABEL[mode]}
+        {banner.chip}
       </button>
     );
   }
+
+  const retry = () => {
+    if (engine === null || retrying) {
+      return;
+    }
+    setRetrying(true);
+    engine.world
+      .retryScenery()
+      .catch((error: unknown) => {
+        console.warn('Trying real scenery again failed.', error);
+      })
+      .finally(() => setRetrying(false));
+  };
 
   return (
     <section className={styles.banner} role="status" aria-label="Scenery notice" data-testid="scenery-banner">
@@ -59,13 +68,16 @@ export function SceneryBanner() {
       <div className={styles.bannerBody}>
         <h2 className={styles.bannerTitle}>{banner.title}</h2>
         <p className={styles.bannerText}>{banner.body}</p>
-        {banner.missingKeys.length > 0 ? (
-          <p className={styles.bannerKeys}>
-            Not set:{' '}
-            {banner.missingKeys.map((name) => (
-              <code key={name}>{name}</code>
-            ))}
-          </p>
+        {banner.canRetry && engine !== null ? (
+          <button
+            type="button"
+            className={styles.bannerRetry}
+            data-testid="scenery-retry"
+            disabled={retrying}
+            onClick={retry}
+          >
+            {retrying ? 'Trying again…' : 'Try again'}
+          </button>
         ) : null}
       </div>
       <button

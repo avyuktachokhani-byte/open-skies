@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "build:e2e-tileset": "tsx scripts/build-e2e-tileset.ts"
+    "test:e2e:live": "OPEN_SKIES_LIVE=1 playwright test --project=desktop",
+    "build:ocean-mask": "node scripts/build-ocean-mask.mjs"
   },
   "dependencies": {
     "@mapbox/vector-tile": "^3.0.0",

@@ -152,10 +152,14 @@ export interface PistonEngineParams {
 export interface TurbofanEngineParams {
   kind: 'turbofan';
   /**
-   * Maximum thrust = static rating * pressure ratio (delta) * (1 - lapseM1 * M + lapseM2 * M^2).
+   * Maximum thrust = static rating * altitude factor * (1 - lapseM1 * M + lapseM2 * M^2).
+   * The Mach terms follow Bartel & Young (2008) for the engine's bypass ratio. The altitude
+   * factor is sigma^altitudeExponent in the troposphere (sigma = density ratio) and falls in
+   * proportion to density above the tropopause.
    */
   lapseM1: number;
   lapseM2: number;
+  altitudeExponent: number;
   /** Idle thrust at rest as a fraction of the static rating. */
   idleThrust: number;
   /** Ram drag at idle: idle thrust fraction falls by this much per unit Mach. */

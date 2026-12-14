@@ -1,115 +1,78 @@
 /**
- * Ground probing against the geometry that is actually loaded: height samples, a fitted ground
- * plane for gear contact, and ray casts for obstacle / terrain strikes.
+ * GroundProbe: the one façade physics and the flight system use to ask "what is under / in
+ * front of the aircraft?". It combines the terrain (always the base source) with any number of
+ * pluggable `CollisionSource`s: buildings, landmark shapes, the e2e fixture.
  *
- * How each query is answered
- * --------------------------
- * groundPlane    bilinear fit over cached lattice samples of sampleHeight (groundPlaneSampler.ts).
- * sampleHeight   `Cesium3DTileset.getHeight` for every visible collision-enabled tileset and
- *                `Globe.getHeight` for terrain; the highest surface wins. On the offline globe
- *                (ellipsoid terrain) the globe height is exactly 0 and needs no geometry.
- * raycast        CPU ray/triangle tests, the same code Cesium itself uses for camera collision
- *                and for `getHeight`: `Cesium3DTileset.pick(ray, frameState)` per tileset and
- *                `Globe.pick(ray, scene)` for terrain (analytic ray/ellipsoid on the offline
- *                globe). `Cesium3DTileset.pick` is marked @private in Cesium 1.148 (absent
- *                from Cesium.d.ts) but is exactly what the public `getHeight` calls. The public
- *                alternative, `Scene.pickFromRay`, re-renders the scene into an off-screen
- *                buffer and reads pixels back synchronously on every call, which is far too
- *                slow for per-frame collision checks, so it is deliberately not used.
+ * Everything here is CPU-only and independent of the camera: answers come from the terrain
+ * store and the sources' own indices, never from what happens to be rendered.
  *
- * Limits callers must know
- * ------------------------
- *  - Only tiles Cesium selected for rendering in the last frame are tested. Geometry outside
- *    the camera frustum, or not yet downloaded, yields `undefined` / `null`; treat that as
- *    "unknown", never as "no ground".
- *  - Triangles are single-sided (back faces are culled): a ray that starts inside or below a
- *    surface does not hit it from behind.
- *  - Point clouds are never hit.
- *  - Cost: every sampleHeight / raycast is a brute-force ray test against all triangles of the
- *    tile(s) under the ray, milliseconds each on large tiles. Use groundPlane (cached) for the
- *    per-frame gear plane and keep direct samples and ray casts to a handful per update.
- *  - `getHeight` casts along the geocentric direction, not the ellipsoid normal, so the sample
- *    lands slightly off the requested point: up to 0.34 % of the surface height (worst at 45
- *    degrees latitude; 3.4 m sideways for a 1000 m mountain, nothing at sea level).
+ * Semantics
+ * ---------
+ * - Heights are ellipsoidal metres, angles radians, vectors ECEF metres.
+ * - UNKNOWN IS NOT "NO GROUND". `sampleHeight` returns undefined and `groundPlane` null when
+ *   the TERRAIN at that point is not loaded; callers treat that as "unknown" (keep flying,
+ *   do not spawn there yet). Use `ensureLoaded` before spawning.
+ * - `maxHeightM` answers "the highest surface that is not above this height": pass the
+ *   aircraft's own height (plus a small tolerance) and a bridge deck or arch above the
+ *   aircraft is not reported as ground, so flying under it is legal. Terrain itself ignores
+ *   the limit (nothing lies beneath it).
+ * - `raycast` returns the nearest hit over all sources. Rays do not hit terrain that is not
+ *   loaded.
+ *
+ * Cost (measured, see tests/e2e and the report): a terrain sample is a handful of array reads;
+ * sampleHeight and groundPlane are a few hundred nanoseconds to a few microseconds, a ray of
+ * a few kilometres tens of microseconds. All are fine to call every frame for every gear and
+ * hull point.
+ *
+ * A source that throws is logged once and removed, so one faulty layer cannot stop the flight.
  */
-import {
-  Cartesian3,
-  Cartographic,
-  Ellipsoid,
-  EllipsoidTerrainProvider,
-  IntersectionTests,
-  Ray,
-  type Cesium3DTileset,
-  type Scene,
-} from 'cesium';
+import { meridianRadius, primeVerticalRadius } from '@/lib/geo/wgs84';
 import type { GroundPlane, Vec3 } from '@/sim/types';
-import { GroundPlaneSampler } from './groundPlaneSampler';
+import type { CollisionSource, RaycastHit } from './collision';
 
-export interface RaycastHit {
-  /** Metres from the ray origin to the hit. */
-  distance: number;
-  /** Hit point, ECEF metres. */
-  position: Vec3;
-}
+export type { CollisionSource, RaycastHit } from './collision';
 
-type PickableTileset = Cesium3DTileset & {
-  pick?: (ray: Ray, frameState: unknown, result?: Cartesian3) => Cartesian3 | undefined;
-};
-type SceneWithFrameState = Scene & { frameState: unknown };
-
-const scratchCartographic = new Cartographic();
-const scratchRay = new Ray();
-const scratchHit = new Cartesian3();
+/** Slopes steeper than this between two plane samples are a step (roof edge, cliff), not a slope. */
+const MAX_PLANE_SLOPE = 1.2;
 
 export class GroundProbe {
-  private readonly planes: GroundPlaneSampler;
+  private readonly sources: CollisionSource[] = [];
 
-  /**
-   * @param scene the Cesium scene.
-   * @param collisionTilesets returns the tilesets to probe (those created with enableCollision).
-   */
-  constructor(
-    private readonly scene: Scene,
-    private readonly collisionTilesets: () => readonly Cesium3DTileset[],
-  ) {
-    this.planes = new GroundPlaneSampler(
-      (latRad, lonRad) => this.sampleHeight(latRad, lonRad),
-      () => performance.now() / 1000,
-    );
+  /** @param terrain the base source; where it is unknown, everything is unknown. */
+  constructor(private readonly terrain: CollisionSource) {}
+
+  /** Adds a collision source (buildings, landmarks, fixture). @returns a function that removes it. */
+  addSource(source: CollisionSource): () => void {
+    this.sources.push(source);
+    return () => this.removeSource(source);
   }
 
-  private get globeIsEllipsoid(): boolean {
-    return this.scene.terrainProvider instanceof EllipsoidTerrainProvider;
+  /** Names of the registered sources, terrain first (diagnostics). */
+  get sourceNames(): string[] {
+    return [this.terrain.name, ...this.sources.map((source) => source.name)];
   }
 
   /**
-   * Ellipsoidal height in metres of the highest loaded surface at a point: the maximum over
-   * globe terrain and every collision-enabled tileset. On the offline globe the terrain height
-   * is exactly 0 everywhere.
-   * @returns undefined when no loaded geometry covers the point (see the limits above).
+   * Highest surface at a point that is not above `maxHeightM` (see the file header).
+   * @returns undefined when the terrain there is not loaded.
    */
-  sampleHeight(latRad: number, lonRad: number): number | undefined {
-    const scene = this.scene;
-    const cartographic = scratchCartographic;
-    cartographic.latitude = latRad;
-    cartographic.longitude = lonRad;
-    cartographic.height = 0;
-
-    let best: number | undefined;
-    for (const tileset of this.collisionTilesets()) {
-      if (!tileset.show || !tileset.enableCollision) {
+  sampleHeight(latRad: number, lonRad: number, maxHeightM: number = Number.POSITIVE_INFINITY): number | undefined {
+    const terrain = this.terrain.heightAt(latRad, lonRad);
+    if (terrain === undefined) {
+      return undefined;
+    }
+    let best = terrain;
+    for (let i = 0; i < this.sources.length; i += 1) {
+      const source = this.sources[i];
+      let height: number | undefined;
+      try {
+        height = source.heightAt(latRad, lonRad, maxHeightM);
+      } catch (error) {
+        this.dropFaultySource(source, error);
+        i -= 1;
         continue;
       }
-      const height = tileset.getHeight(cartographic, scene);
-      if (height !== undefined && (best === undefined || height > best)) {
-        best = height;
-      }
-    }
-
-    const globe = scene.globe;
-    if (globe && globe.show) {
-      const height = this.globeIsEllipsoid ? 0 : globe.getHeight(cartographic);
-      if (height !== undefined && (best === undefined || height > best)) {
+      if (height !== undefined && height > best && height <= maxHeightM) {
         best = height;
       }
     }
@@ -117,73 +80,121 @@ export class GroundProbe {
   }
 
   /**
-   * Local planar approximation of the surface around a point, for `Environment.ground`.
-   * Cheap enough to call ~20 times a second: heights are sampled at the nodes of a fixed
-   * lattice with `radiusM` spacing, cached briefly, and bilinearly interpolated, so the plane
-   * varies continuously as the aircraft moves (see groundPlaneSampler.ts).
-   * @param radiusM horizontal scale of the fit in metres; use roughly the wheelbase (5 to 20 m).
-   * @returns null when no loaded geometry surrounds the point.
+   * Local planar approximation of the surface around a point, for `Environment.ground`:
+   * the height at the point and the slopes measured over `radiusM` to the north and east.
+   * A step between two samples (roof edge, cliff) is not turned into a slope.
+   * @param radiusM horizontal scale of the fit; use roughly the wheelbase (3 to 30 m).
+   * @returns null when the terrain at the point is not loaded.
    */
-  groundPlane(latRad: number, lonRad: number, radiusM: number): GroundPlane | null {
-    return this.planes.plane(latRad, lonRad, radiusM);
-  }
-
-  /** Drops cached plane samples. The World calls this whenever the set of tilesets or the terrain changes. */
-  invalidate(): void {
-    this.planes.invalidate();
+  groundPlane(
+    latRad: number,
+    lonRad: number,
+    radiusM: number,
+    maxHeightM: number = Number.POSITIVE_INFINITY,
+  ): GroundPlane | null {
+    const height = this.sampleHeight(latRad, lonRad, maxHeightM);
+    if (height === undefined) {
+      return null;
+    }
+    const radius = Math.max(radiusM, 0.5);
+    const dLat = radius / meridianRadius(latRad);
+    const dLon = radius / Math.max(primeVerticalRadius(latRad) * Math.cos(latRad), 1);
+    return {
+      lat: latRad,
+      lon: lonRad,
+      height,
+      slopeNorth: slope(
+        height,
+        this.sampleHeight(latRad + dLat, lonRad, maxHeightM),
+        this.sampleHeight(latRad - dLat, lonRad, maxHeightM),
+        radius,
+      ),
+      slopeEast: slope(
+        height,
+        this.sampleHeight(latRad, lonRad + dLon, maxHeightM),
+        this.sampleHeight(latRad, lonRad - dLon, maxHeightM),
+        radius,
+      ),
+    };
   }
 
   /**
-   * Nearest intersection of a ray with tile and globe geometry.
-   * @param originEcef ray origin, ECEF metres.
-   * @param dirEcef ray direction in ECEF (need not be normalised; must not be zero).
+   * Nearest intersection of a ray with the terrain and every source.
+   * @param dirEcef direction (need not be normalised; must not be zero).
    * @param maxDistM hits farther than this are ignored.
-   * @returns null when nothing loaded is hit within range (see the limits above).
    */
   raycast(originEcef: Vec3, dirEcef: Vec3, maxDistM: number): RaycastHit | null {
-    const scene = this.scene as SceneWithFrameState;
-    const ray = scratchRay;
-    Cartesian3.fromElements(originEcef[0], originEcef[1], originEcef[2], ray.origin);
-    Cartesian3.fromElements(dirEcef[0], dirEcef[1], dirEcef[2], ray.direction);
-    const length = Cartesian3.magnitude(ray.direction);
-    if (!(length > 0) || !Number.isFinite(length)) {
+    const length = Math.hypot(dirEcef[0], dirEcef[1], dirEcef[2]);
+    if (!(length > 0) || !Number.isFinite(length) || !(maxDistM >= 0)) {
       return null;
     }
-    Cartesian3.divideByScalar(ray.direction, length, ray.direction);
+    const direction: Vec3 = [dirEcef[0] / length, dirEcef[1] / length, dirEcef[2] / length];
 
-    let best = Number.POSITIVE_INFINITY;
-
-    for (const tileset of this.collisionTilesets() as readonly PickableTileset[]) {
-      if (!tileset.show || !tileset.enableCollision || typeof tileset.pick !== 'function') {
+    let best = this.terrain.raycast(originEcef, direction, maxDistM);
+    for (let i = 0; i < this.sources.length; i += 1) {
+      const source = this.sources[i];
+      let hit: RaycastHit | null;
+      try {
+        hit = source.raycast(originEcef, direction, best === null ? maxDistM : best.distance);
+      } catch (error) {
+        this.dropFaultySource(source, error);
+        i -= 1;
         continue;
       }
-      const hit = tileset.pick(ray, scene.frameState, scratchHit);
-      if (hit !== undefined) {
-        best = Math.min(best, Cartesian3.distance(ray.origin, hit));
+      if (hit !== null && (best === null || hit.distance < best.distance)) {
+        best = hit;
       }
     }
-
-    const globe = scene.globe;
-    if (globe && globe.show) {
-      if (this.globeIsEllipsoid) {
-        // rayEllipsoid reports start = 0 for an origin inside the ellipsoid; like the triangle
-        // tests, the surface is treated as single-sided, so that case is not a hit.
-        const interval = IntersectionTests.rayEllipsoid(ray, Ellipsoid.WGS84) as { start: number } | undefined;
-        if (interval !== undefined && interval.start > 0) {
-          best = Math.min(best, interval.start);
-        }
-      } else {
-        const hit = globe.pick(ray, scene, scratchHit);
-        if (hit !== undefined) {
-          best = Math.min(best, Cartesian3.distance(ray.origin, hit));
-        }
-      }
-    }
-
-    if (!(best <= maxDistM)) {
-      return null;
-    }
-    const position = Ray.getPoint(ray, best, scratchHit);
-    return { distance: best, position: [position.x, position.y, position.z] };
+    return best;
   }
+
+  /**
+   * Loads collision data within `radiusM` of a point in every source that loads on demand.
+   * @returns true when the terrain and all sources are loaded there. Never rejects.
+   */
+  async ensureLoaded(latRad: number, lonRad: number, radiusM: number): Promise<boolean> {
+    const loads = [this.terrain, ...this.sources].map(async (source) => {
+      if (source.ensureLoaded === undefined) {
+        return true;
+      }
+      try {
+        return await source.ensureLoaded(latRad, lonRad, radiusM);
+      } catch (error) {
+        console.warn(`Collision source "${source.name}" could not load its data.`, error);
+        return false;
+      }
+    });
+    const results = await Promise.all(loads);
+    return results.every(Boolean);
+  }
+
+  private removeSource(source: CollisionSource): void {
+    const index = this.sources.indexOf(source);
+    if (index >= 0) {
+      this.sources.splice(index, 1);
+    }
+  }
+
+  private dropFaultySource(source: CollisionSource, error: unknown): void {
+    console.error(`Collision source "${source.name}" failed and was removed.`, error);
+    this.removeSource(source);
+  }
+}
+
+/** Slope along one axis from the centre height and the samples one radius either side. */
+function slope(centre: number, ahead: number | undefined, behind: number | undefined, radius: number): number {
+  const forward = ahead === undefined ? undefined : (ahead - centre) / radius;
+  const backward = behind === undefined ? undefined : (centre - behind) / radius;
+  const forwardOk = forward !== undefined && Math.abs(forward) <= MAX_PLANE_SLOPE;
+  const backwardOk = backward !== undefined && Math.abs(backward) <= MAX_PLANE_SLOPE;
+  if (forwardOk && backwardOk) {
+    return (forward + backward) / 2;
+  }
+  if (forwardOk) {
+    return forward;
+  }
+  if (backwardOk) {
+    return backward;
+  }
+  return 0;
 }

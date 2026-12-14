@@ -10,10 +10,14 @@
 import {
   CesiumWidget,
   ClockStep,
+  Credit,
+  CreditDisplay,
   DynamicAtmosphereLightingType,
   EllipsoidTerrainProvider,
+  Ion,
   SunLight,
 } from 'cesium';
+import { ATTRIBUTIONS, creditHtml } from '@/data/attributions';
 import { CESIUM_BASE_URL } from '@/lib/config';
 
 export type WorldViewer = CesiumWidget;
@@ -21,7 +25,7 @@ export type WorldViewer = CesiumWidget;
 export interface ViewerElements {
   /** Element that receives the WebGL canvas. Must have a non-zero size. */
   container: HTMLElement;
-  /** Element that receives the attribution line (logos + "Data attribution" link). */
+  /** Element that receives the attribution line (credits + "Data attribution" link). */
   creditContainer: HTMLElement;
   /** Element the attribution pop-up is laid out over. */
   creditViewport: HTMLElement;
@@ -38,6 +42,12 @@ export function ensureCesiumBaseUrl(): void {
 
 export function createViewer(elements: ViewerElements): WorldViewer {
   ensureCesiumBaseUrl();
+
+  // No Cesium ion service is used. Cesium ships with a shared demo token that it would attach
+  // to any ion request; clearing it guarantees nothing can be fetched from ion by accident.
+  Ion.defaultAccessToken = '';
+  // The stock credit is the "Cesium ion" logo; this world credits the library by name instead.
+  CreditDisplay.cesiumCredit = new Credit(creditHtml(ATTRIBUTIONS.cesium), true);
 
   const viewer = new CesiumWidget(elements.container, {
     // The Engine owns the one requestAnimationFrame loop and calls render() itself.
@@ -82,7 +92,8 @@ export function createViewer(elements: ViewerElements): WorldViewer {
   scene.globe.enableLighting = true;
   scene.globe.dynamicAtmosphereLighting = true;
   scene.globe.dynamicAtmosphereLightingFromSun = true;
-  scene.globe.showGroundAtmosphere = true;
+  // Ground atmosphere is switched by camera height every frame: see updateAtmosphere().
+  scene.globe.showGroundAtmosphere = false;
   // Cesium only shades the globe by the sun when the camera is thousands of kilometres up
   // (it compares these distances with the camera's distance from the Earth's centre). A
   // flight simulator needs day and night at every altitude, so shading is always on.
@@ -105,4 +116,23 @@ export function createViewer(elements: ViewerElements): WorldViewer {
   scene.globe.depthTestAgainstTerrain = true;
 
   return viewer;
+}
+
+/**
+ * Call once per frame before rendering. Chooses between Cesium's two ways of hazing the ground,
+ * which must not be mixed in one picture:
+ *   - below `scene.fog.maxHeight` (800 km) distant terrain tiles are fogged and nearby ones are
+ *     drawn clear;
+ *   - above it there is no fog, and the "ground atmosphere" (the blue veil seen from space)
+ *     is drawn on every tile.
+ * With both on at low altitude, the tiles too close for fog get the full from-space veil
+ * instead (because day/night shading is forced on at every altitude, see createViewer) and
+ * show up as washed-out rectangles under the aircraft.
+ */
+export function updateAtmosphere(viewer: WorldViewer): void {
+  const scene = viewer.scene;
+  const fromSpace = viewer.camera.positionCartographic.height > scene.fog.maxHeight;
+  if (scene.globe.showGroundAtmosphere !== fromSpace) {
+    scene.globe.showGroundAtmosphere = fromSpace;
+  }
 }

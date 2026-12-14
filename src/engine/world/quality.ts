@@ -16,14 +16,21 @@ export interface QualitySettings {
   maxPixelRatio: number;
   /** Extra multiplier on the (capped) render resolution; below 1 renders fewer pixels and upscales. */
   resolutionScale: number;
-  /** Cesium3DTileset.maximumScreenSpaceError in pixels: higher = coarser tiles, fewer requests. */
-  tilesetSse: number;
-  /** Globe.maximumScreenSpaceError for terrain and imagery. */
+  /**
+   * Globe.maximumScreenSpaceError in pixels. It drives terrain AND imagery detail: higher means
+   * coarser terrain tiles, lower-level imagery and fewer requests.
+   */
   globeSse: number;
-  /** Cesium3DTileset.dynamicScreenSpaceError: coarser tiles towards the horizon. */
-  dynamicSse: boolean;
-  /** Cesium3DTileset.foveatedScreenSpaceError: load the screen centre first. */
-  foveatedSse: boolean;
+  /** Globe.tileCacheSize: terrain tiles (mesh + imagery textures) Cesium keeps beyond those on screen. */
+  globeTileCache: number;
+  /** Finest satellite imagery level requested (13 is the source's full 10 m resolution). */
+  imageryMaxLevel: number;
+  /** TerrainStore cache cap in tiles (262 KB of heights each). */
+  terrainCacheTiles: number;
+  /** Radius around the aircraft in which collision-level terrain is kept loaded, metres. */
+  prefetchRadiusM: number;
+  /** Radius around the aircraft in which world layers should build 3D objects (buildings), metres. */
+  objectRadiusM: number;
   shadows: boolean;
   /** Shadow map resolution in texels (only used when shadows are on). */
   shadowMapSize: number;
@@ -34,18 +41,18 @@ export interface QualitySettings {
   fog: boolean;
   /** Fog.screenSpaceErrorFactor: how strongly fog lets distant tiles drop detail. */
   fogSseFactor: number;
-  /** 3D Tiles cache budget in megabytes (Cesium3DTileset.cacheBytes). */
-  tileCacheMb: number;
 }
 
 export const TIER_SETTINGS: Record<QualityTier, QualitySettings> = {
   low: {
     maxPixelRatio: 1,
     resolutionScale: 0.75,
-    tilesetSse: 32,
     globeSse: 4,
-    dynamicSse: true,
-    foveatedSse: true,
+    globeTileCache: 60,
+    imageryMaxLevel: 12,
+    terrainCacheTiles: 128,
+    prefetchRadiusM: 8_000,
+    objectRadiusM: 1_500,
     shadows: false,
     shadowMapSize: 1024,
     softShadows: false,
@@ -53,15 +60,16 @@ export const TIER_SETTINGS: Record<QualityTier, QualitySettings> = {
     antiAliasing: 'none',
     fog: true,
     fogSseFactor: 4,
-    tileCacheMb: 256,
   },
   medium: {
     maxPixelRatio: 1.5,
     resolutionScale: 1,
-    tilesetSse: 20,
     globeSse: 2.5,
-    dynamicSse: true,
-    foveatedSse: true,
+    globeTileCache: 100,
+    imageryMaxLevel: 13,
+    terrainCacheTiles: 192,
+    prefetchRadiusM: 10_000,
+    objectRadiusM: 2_500,
     shadows: false,
     shadowMapSize: 1024,
     softShadows: false,
@@ -69,15 +77,16 @@ export const TIER_SETTINGS: Record<QualityTier, QualitySettings> = {
     antiAliasing: 'fxaa',
     fog: true,
     fogSseFactor: 3,
-    tileCacheMb: 512,
   },
   high: {
     maxPixelRatio: 2,
     resolutionScale: 1,
-    tilesetSse: 16,
     globeSse: 2,
-    dynamicSse: true,
-    foveatedSse: true,
+    globeTileCache: 160,
+    imageryMaxLevel: 13,
+    terrainCacheTiles: 320,
+    prefetchRadiusM: 12_000,
+    objectRadiusM: 4_000,
     shadows: true,
     shadowMapSize: 2048,
     softShadows: false,
@@ -85,15 +94,16 @@ export const TIER_SETTINGS: Record<QualityTier, QualitySettings> = {
     antiAliasing: 'msaa2',
     fog: true,
     fogSseFactor: 2,
-    tileCacheMb: 1024,
   },
   ultra: {
     maxPixelRatio: 3,
     resolutionScale: 1,
-    tilesetSse: 10,
     globeSse: 1.5,
-    dynamicSse: false,
-    foveatedSse: false,
+    globeTileCache: 300,
+    imageryMaxLevel: 13,
+    terrainCacheTiles: 512,
+    prefetchRadiusM: 16_000,
+    objectRadiusM: 6_000,
     shadows: true,
     shadowMapSize: 4096,
     softShadows: true,
@@ -101,7 +111,6 @@ export const TIER_SETTINGS: Record<QualityTier, QualitySettings> = {
     antiAliasing: 'msaa4',
     fog: true,
     fogSseFactor: 1.5,
-    tileCacheMb: 1536,
   },
 };
 
@@ -120,17 +129,20 @@ export function autoBaseTier(device: DeviceClass): QualityTier {
   return device.touch ? 'medium' : 'high';
 }
 
-const MOBILE_MAX_TILE_CACHE_MB = 384;
+/** 128 tiles of heights are 34 MB; phones kill tabs that hold much more than a few hundred MB in total. */
+const MOBILE_MAX_TERRAIN_TILES = 128;
+const MOBILE_MAX_GLOBE_TILE_CACHE = 100;
 const MOBILE_MAX_PIXEL_RATIO = 2;
 
-/** Applies hard device limits (mobile browsers kill tabs that hold too much GPU memory). */
+/** Applies hard device limits (mobile browsers kill tabs that hold too much memory). */
 export function clampForDevice(settings: QualitySettings, device: DeviceClass): QualitySettings {
   if (!device.touch) {
     return settings;
   }
   return {
     ...settings,
-    tileCacheMb: Math.min(settings.tileCacheMb, MOBILE_MAX_TILE_CACHE_MB),
+    terrainCacheTiles: Math.min(settings.terrainCacheTiles, MOBILE_MAX_TERRAIN_TILES),
+    globeTileCache: Math.min(settings.globeTileCache, MOBILE_MAX_GLOBE_TILE_CACHE),
     maxPixelRatio: Math.min(settings.maxPixelRatio, MOBILE_MAX_PIXEL_RATIO),
   };
 }
@@ -141,7 +153,7 @@ type EffectsLevel = 'full' | 'reduced' | 'minimal';
 interface AutoLevel {
   /** What this level lowers relative to the one above it (null for level 0). */
   lowers: AutoNotchKind | null;
-  /** Multiplier on the base tier's tileset and globe screen-space error. */
+  /** Multiplier on the base tier's globe screen-space error (terrain and imagery detail). */
   sseScale: number;
   /** Multiplier on the base tier's resolution scale. */
   resolutionScale: number;
@@ -150,7 +162,7 @@ interface AutoLevel {
 
 /**
  * Automatic mode's detail ladder below its base tier, one notch per level. Order within each
- * pass: tile detail first, then resolution, then effects, so detail is given up before frames.
+ * pass: terrain / imagery detail first, then resolution, then effects, so detail is given up before frames.
  */
 const AUTO_LEVELS: readonly AutoLevel[] = [
   { lowers: null, sseScale: 1, resolutionScale: 1, effects: 'full' },
@@ -178,15 +190,12 @@ export function resolveAutoSettings(base: QualitySettings, level: number): Quali
   const notch = AUTO_LEVELS[Math.min(Math.max(Math.round(level), 0), AUTO_MAX_LEVEL)];
   const settings: QualitySettings = {
     ...base,
-    tilesetSse: base.tilesetSse * notch.sseScale,
     globeSse: base.globeSse * notch.sseScale,
     resolutionScale: base.resolutionScale * notch.resolutionScale,
   };
   if (notch.effects !== 'full') {
     settings.shadows = false;
     settings.hdr = false;
-    settings.dynamicSse = true;
-    settings.foveatedSse = true;
     settings.antiAliasing = notch.effects === 'minimal' || base.antiAliasing === 'none' ? 'none' : 'fxaa';
   }
   return settings;

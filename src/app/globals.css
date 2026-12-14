@@ -107,7 +107,8 @@ a {
 }
 
 /* --- Cesium attribution -------------------------------------------------------------------
- * Logos and data attribution are a licence requirement (Google, Cesium ion, imagery sources).
+ * Data attribution is a licence requirement of the open data the world is built from
+ * (terrain, satellite imagery, OpenStreetMap; see src/data/attributions.ts).
  * The line sits bottom-left inside the safe area and above every other layer but fatal errors. */
 
 .cesium-widget-credits {

@@ -148,23 +148,27 @@
   color: var(--color-text-dim);
 }
 
-.bannerKeys {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 6px;
-  align-items: center;
-  font-size: 12px;
-  color: var(--color-text-dim);
-}
-
-.bannerKeys code {
-  padding: 1px 6px;
-  border-radius: 4px;
+.bannerRetry {
+  justify-self: start;
+  min-height: var(--touch-target);
+  margin-top: 4px;
+  padding: 0 16px;
+  border: 1px solid var(--color-panel-border);
+  border-radius: var(--radius-small);
   background: rgba(255, 255, 255, 0.08);
   color: var(--color-text);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bannerRetry:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.bannerRetry:disabled {
+  color: var(--color-text-dim);
+  cursor: default;
 }
 
 .bannerDismiss {
