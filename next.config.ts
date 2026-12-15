@@ -83,7 +83,14 @@ function contentSecurityPolicy(options: { allowEval: boolean }): string {
   return policy.join('; ');
 }
 
+const isolatedDistDir = process.env.OPEN_SKIES_DIST_DIR || undefined;
+
 const nextConfig: NextConfig = {
+  // Next allows one `next dev` per build directory. `npm run dev:isolated -- <name> <port>`
+  // (scripts/dev-isolated.mjs) gives a local dev server its own directory and tsconfig so several
+  // can run side by side; deployments and plain `npm run dev` use the defaults.
+  distDir: isolatedDistDir ?? '.next',
+  typescript: process.env.OPEN_SKIES_TSCONFIG ? { tsconfigPath: process.env.OPEN_SKIES_TSCONFIG } : undefined,
   cacheComponents: true,
   partialPrefetching: true,
   // The development badge sits bottom-left, exactly where the map attribution must stay visible.

@@ -16,7 +16,8 @@
     "build:ocean-mask": "node scripts/build-ocean-mask.mjs",
     "build:models": "tsx scripts/build-models/index.ts",
     "dev:ws": "tsx scripts/dev-ws-server.ts",
-    "build:landmarks": "tsx scripts/build-models/landmarks/index.ts"
+    "build:landmarks": "tsx scripts/build-models/landmarks/index.ts",
+    "dev:isolated": "node scripts/dev-isolated.mjs"
   },
   "dependencies": {
     "@mapbox/vector-tile": "^3.0.0",
