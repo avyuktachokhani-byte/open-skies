@@ -9,8 +9,10 @@
  * kind:
  *   'structure' a man-made object we model ourselves (procedural GLB, real dimensions)
  *   'natural'   the real terrain is the landmark; nothing is modelled
- *   'mixed'     a natural setting that is part of the attraction plus a man-made object on it
- *               (the terrain does the setting, a model does the object)
+ *   'mixed'     a natural setting that is part of the attraction plus something the elevation
+ *               data cannot show (the terrain does the setting, a model does the rest): a
+ *               man-made object on it, or, for the three waterfalls, the falling water and the
+ *               river surfaces (30 m elevation data shows a waterfall only as a cliff)
  */
 
 export type LandmarkRegion = 'Americas' | 'Europe' | 'Middle East & Africa' | 'Asia' | 'Oceania';
@@ -126,7 +128,7 @@ export const LANDMARKS: readonly Landmark[] = [
     country: 'Canada / United States',
     latDeg: 43.0799,
     lonDeg: -79.0747,
-    kind: 'natural',
+    kind: 'mixed',
     description: 'Three waterfalls on the Niagara River; the Horseshoe Falls drop about 51 m.',
   },
   {
@@ -176,7 +178,7 @@ export const LANDMARKS: readonly Landmark[] = [
     country: 'Argentina / Brazil',
     latDeg: -25.6953,
     lonDeg: -54.4367,
-    kind: 'natural',
+    kind: 'mixed',
     description: 'Some 275 cascades of the Iguazu River along nearly 3 km, around the Devil’s Throat.',
   },
   // Europe
@@ -418,7 +420,7 @@ export const LANDMARKS: readonly Landmark[] = [
     country: 'Zambia / Zimbabwe',
     latDeg: -17.9243,
     lonDeg: 25.8572,
-    kind: 'natural',
+    kind: 'mixed',
     description: 'The Zambezi drops up to 108 m into a 1.7 km wide chasm on the Zambia–Zimbabwe border.',
   },
   // Asia

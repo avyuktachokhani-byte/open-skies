@@ -100,17 +100,11 @@ describe('landmark data', () => {
   it('marks the purely natural places as terrain-only', () => {
     const natural = LANDMARKS.filter((landmark) => landmark.kind === 'natural').map((landmark) => landmark.id);
     expect(natural.sort()).toEqual(
-      [
-        'grand-canyon',
-        'niagara-falls',
-        'iguazu-falls',
-        'matterhorn',
-        'table-mountain',
-        'victoria-falls',
-        'mount-everest',
-        'mount-fuji',
-        'uluru',
-      ].sort(),
+      ['grand-canyon', 'matterhorn', 'table-mountain', 'mount-everest', 'mount-fuji', 'uluru'].sort(),
     );
+    // Elevation data shows a waterfall only as a cliff: the falling water is modelled.
+    for (const id of ['niagara-falls', 'iguazu-falls', 'victoria-falls']) {
+      expect(landmarkById(id).kind).toBe('mixed');
+    }
   });
 });

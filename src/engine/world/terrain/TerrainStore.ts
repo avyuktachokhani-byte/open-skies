@@ -34,10 +34,22 @@
  * not hammered. Every finished request is reported through `onRequestSettled` (the world's
  * failover tracker listens). The cache is LRU with a tile-count cap; tiles used in the current
  * tick and pinned tiles are never evicted.
+ *
+ * Overrides
+ * ---------
+ * `setOverrides(owner, zones)` replaces the elevation data inside zones (overrides.ts: flatten
+ * to a height, or raise missing land, with a blend band). They are applied to every tile when
+ * it arrives and, when the zones change, to the cached tiles (from a kept copy of the original
+ * data), so `heightAt` and `heightGrid` (the drawn terrain) always read the same overridden
+ * surface. Register zones before the area is drawn: the renderer does not ask again for tiles
+ * it has already built (the landmarks layer registers its zones when it starts, before the
+ * globe requests any tile).
  */
 import { geoidUndulation } from '@/lib/geo/geoid';
 import type { Vec3 } from '@/sim/types';
+import { applyTerrainOverrides, compileTerrainOverrides, zoneTouchesTile, type CompiledTerrainZone, type TerrainOverrideZone } from './overrides';
 import type { TerrainTileData, TerrainTileSource } from './sources';
+import { heightRange } from './terrarium';
 import { isAbortError, TerrainTileError } from './terrariumLoader';
 import {
   MERCATOR_MAX_LAT,
@@ -115,9 +127,12 @@ interface CachedTile {
   readonly z: number;
   readonly x: number;
   readonly y: number;
+  /** The heights in use: the source data with the overrides applied. */
   readonly heights: Float32Array;
-  readonly minHeight: number;
-  readonly maxHeight: number;
+  minHeight: number;
+  maxHeight: number;
+  /** The source data before the overrides changed it; null when no override touches the tile. */
+  original: Float32Array | null;
   lastUsed: number;
   pinned: boolean;
 }
@@ -191,6 +206,9 @@ export class TerrainStore {
   private tick = 1;
   private disposed = false;
   private memo: CachedTile | null = null;
+
+  private readonly overrideOwners = new Map<string, readonly TerrainOverrideZone[]>();
+  private overrides: CompiledTerrainZone[] = [];
 
   private focus: TerrainFocus | null = null;
   private wanted: TileId[] = [];
@@ -383,6 +401,37 @@ export class TerrainStore {
    */
   requestTile(z: number, x: number, y: number, priority: TilePriority): Promise<CachedTileView> {
     return this.requestInternal(z, x, y, PRIORITY[priority]);
+  }
+
+  /**
+   * Sets (replaces) the terrain override zones of one owner; an empty list removes them. The
+   * cached tiles they touch, or touched before, are recomputed at once; tiles loaded later get
+   * them as they arrive. No effect on a uniform source (offline ellipsoid).
+   * @throws on an invalid zone (overrides.ts terrainZoneProblems); nothing changes then.
+   */
+  setOverrides(owner: string, zones: readonly TerrainOverrideZone[]): void {
+    const owners = new Map(this.overrideOwners);
+    if (zones.length === 0) {
+      owners.delete(owner);
+    } else {
+      owners.set(owner, [...zones]);
+    }
+    const compiled = compileTerrainOverrides([...owners.values()].flat());
+    this.overrideOwners.clear();
+    for (const [name, list] of owners) {
+      this.overrideOwners.set(name, list);
+    }
+    this.overrides = compiled;
+    for (const tile of this.tiles.values()) {
+      if (tile.original !== null || compiled.some((zone) => zoneTouchesTile(zone, tile.z, tile.x, tile.y))) {
+        this.applyOverrides(tile);
+      }
+    }
+  }
+
+  /** The override zones in effect, in the order they apply. */
+  get overrideZones(): readonly TerrainOverrideZone[] {
+    return this.overrides.map((compiled) => compiled.zone);
   }
 
   /** Keeps a cached or future tile out of LRU eviction (the world pins the root tile). */
@@ -763,9 +812,13 @@ export class TerrainStore {
       heights: data.heights,
       minHeight: data.minHeight,
       maxHeight: data.maxHeight,
+      original: null,
       lastUsed: this.tick,
       pinned: this.pinnedKeys.has(pending.key),
     };
+    if (this.overrides.length > 0) {
+      this.applyOverrides(tile);
+    }
     this.tiles.set(tile.key, tile);
     this.loadedCount += 1;
     if (data.decodeMs !== undefined && data.decodeMs > 0) {
@@ -812,6 +865,21 @@ export class TerrainStore {
       this.onRequestSettled?.(false, tileError);
     }
     pending.reject(tileError);
+  }
+
+  /** Recomputes a tile's heights: its original data with the zones that touch it applied. */
+  private applyOverrides(tile: CachedTile): void {
+    const zones = this.overrides.filter((zone) => zoneTouchesTile(zone, tile.z, tile.x, tile.y));
+    const original = tile.original ?? (zones.length > 0 ? tile.heights.slice() : null);
+    if (original === null) {
+      return;
+    }
+    tile.heights.set(original);
+    const changed = zones.length > 0 ? applyTerrainOverrides(tile.heights, tile.z, tile.x, tile.y, zones) : 0;
+    tile.original = changed > 0 ? original : null;
+    const range = heightRange(tile.heights);
+    tile.minHeight = range.minHeight;
+    tile.maxHeight = range.maxHeight;
   }
 
   /** Drops least-recently-used tiles until the cache is within its cap. */
