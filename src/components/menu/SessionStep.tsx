@@ -20,7 +20,7 @@ export function SessionStep({ draft, fly }: { draft: MenuDraft; fly: (target?: F
   const selectedMode = modes.find((mode) => mode.id === draft.session);
   const aircraft = AIRCRAFT_DATA[draft.aircraftId];
   const handling = handlingOption(draft.handlingMode);
-  const approach = describeApproach(useSettingsStore((state) => state.units));
+  const approach = describeApproach(useSettingsStore((state) => state.units), draft.target !== null && draft.target.kind !== 'here' ? draft.target : {});
   const place = draft.target === null ? null : draft.target.kind === 'here' ? 'Where I am now' : draft.target.name;
 
   return (

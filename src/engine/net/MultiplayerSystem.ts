@@ -3,6 +3,9 @@
  *  - joins / creates / leaves rooms (`connect`, `leave`; leaving returns to solo flight);
  *  - publishes the player's position, attitude, velocity, aircraft type, gear, flaps and thrust
  *    lever on every frame (NetClient sends at most 15 per second) and follows aircraft changes;
+ *    nothing before the player's first flight (src/state/uiStore.ts `started`): a player who joins
+ *    from the main menu is listed in the room but not shown to the others parked at the default
+ *    start (they see "position not known yet") until they fly;
  *  - draws the other players' aircraft from the interpolated network states
  *    (render/RemoteAircraftRenderer.ts, nearest 15) with name tags (render/RemoteAircraftTags.ts);
  *  - keeps src/state/multiplayerStore.ts up to date for the UI (MultiplayerBridge below): status,
@@ -45,6 +48,7 @@ import {
   withNotice,
 } from '@/state/multiplayerStore';
 import { settingsStore } from '@/state/settingsStore';
+import { uiStore } from '@/state/uiStore';
 import type { EngineSubsystem } from '../Engine';
 import type { OpenSkiesE2E } from '../e2eHook';
 import { DEFAULT_SPAWN_AGL_M, type FlightSystem, type FlightTelemetry, type SpawnRequest, type SpawnResult } from '../flight/FlightSystem';
@@ -113,6 +117,26 @@ export function playerStateFrom(
     onGround: telemetry.onGround,
     t: simTimeMs,
   };
+}
+
+/** What decides whether this player's state goes to the room this frame. */
+export interface ShareConditions {
+  /** Connected to a room. */
+  online: boolean;
+  /** The aircraft is being placed (spawn in progress). */
+  spawning: boolean;
+  /** The flight store's spawn phase is 'ready' (placed and released). */
+  spawnReady: boolean;
+  /** The player has started flying (uiStore.started): false while still in the main menu before the first flight. */
+  flying: boolean;
+}
+
+/**
+ * Whether to send this player's state now: only online, once placed, and only after the first
+ * flight has started (before it the aircraft only waits at the default start behind the menu).
+ */
+export function shouldShareState(conditions: ShareConditions): boolean {
+  return conditions.online && !conditions.spawning && conditions.spawnReady && conditions.flying;
 }
 
 /** How far behind a friend "Fly to friend" places the player, metres: more for bigger aircraft. */
@@ -466,6 +490,8 @@ export class MultiplayerSystem implements EngineSubsystem {
   private sampled: Sampled[] = [];
   private views: RemotePlayerView[] = [];
   private lastSentT = Number.NEGATIVE_INFINITY;
+  /** flyToFriend is waiting for the ground before it places the aircraft: nothing is sent meanwhile. */
+  private placingNearFriend = false;
   /** The socket opened last (e2e `dropConnection`). */
   private lastSocket: SocketLike | null = null;
   private disposed = false;
@@ -561,15 +587,23 @@ export class MultiplayerSystem implements EngineSubsystem {
     const ground = this.deps.ground;
     const lat = friend.latDeg * DEG;
     const lon = friend.lonDeg * DEG;
-    const loaded = await Promise.race([
-      ground.ensureLoaded(lat, lon, 200),
-      new Promise<false>((resolve) => setTimeout(() => resolve(false), FOLLOW_GROUND_WAIT_MS)),
-    ]);
-    // Where the friend is by now (they kept flying while the ground loaded).
-    const latest = this.views.find((view) => view.id === id) ?? friend;
-    const groundM = loaded ? (ground.sampleHeight(latest.latDeg * DEG, latest.lonDeg * DEG) ?? null) : null;
-    const request = followSpawnRequest(latest, followDistanceM(latest.aircraft, this.deps.flight.aircraftId), groundM);
-    return this.deps.flight.spawn(request);
+    // The aircraft is about to move: the room is not told where it was in the meantime (for a
+    // player coming from the main menu, the default start).
+    this.placingNearFriend = true;
+    try {
+      const loaded = await Promise.race([
+        ground.ensureLoaded(lat, lon, 200),
+        new Promise<false>((resolve) => setTimeout(() => resolve(false), FOLLOW_GROUND_WAIT_MS)),
+      ]);
+      // Where the friend is by now (they kept flying while the ground loaded).
+      const latest = this.views.find((view) => view.id === id) ?? friend;
+      const groundM = loaded ? (ground.sampleHeight(latest.latDeg * DEG, latest.lonDeg * DEG) ?? null) : null;
+      const request = followSpawnRequest(latest, followDistanceM(latest.aircraft, this.deps.flight.aircraftId), groundM);
+      // spawn() marks the flight as spawning at once, which keeps the state back from here on.
+      return await this.deps.flight.spawn(request);
+    } finally {
+      this.placingNearFriend = false;
+    }
   }
 
   frame(dtReal: number): void {
@@ -706,7 +740,13 @@ export class MultiplayerSystem implements EngineSubsystem {
   /** Sends this player's state when it has moved on in simulated time (NetClient limits the rate). */
   private publish(): void {
     const { flight } = this.deps;
-    if (this.client.status !== 'online' || flight.spawning || flightStore.getState().spawn.phase !== 'ready') {
+    const share = shouldShareState({
+      online: this.client.status === 'online',
+      spawning: flight.spawning || this.placingNearFriend,
+      spawnReady: flightStore.getState().spawn.phase === 'ready',
+      flying: uiStore.getState().started,
+    });
+    if (!share) {
       return;
     }
     const tMs = this.deps.simTimeS() * 1000;

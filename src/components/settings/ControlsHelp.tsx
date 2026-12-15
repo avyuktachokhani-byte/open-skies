@@ -1,6 +1,6 @@
 'use client';
 
-import { Button, Dialog, Kbd } from '@/components/ui';
+import { Button, Dialog, Kbd, useKeyboardHints } from '@/components/ui';
 import { KeyboardIcon } from '@/components/ui/icons';
 import { TOUCH_CONTROLS_HELP } from '@/components/touch/help';
 import { ACTION_LABELS, describeKey, resolveBindings } from '@/engine/input/bindings';
@@ -25,6 +25,46 @@ export function ControlsHelp({ active }: { active: boolean }) {
   const overrides = useSettingsStore((state) => state.keyBindings);
   const invertPitch = useSettingsStore((state) => state.invertPitch);
   const bindings = resolveBindings(overrides);
+  const keyHints = useKeyboardHints();
+  // A touch-only device (a phone, a tablet without a trackpad) is flown with the on-screen
+  // controls: those come first there, the keys after them.
+  const touchSections = (
+    <>
+      <section aria-label="Mouse and touch">
+        <h3 className={styles.groupTitle}>Mouse and touch</h3>
+        <dl className={styles.helpList}>
+          {POINTER_HELP.map((row) => (
+            <div key={row.gesture} className={styles.helpRow}>
+              <dt>{row.action}</dt>
+              <dd className={styles.helpGesture}>{row.gesture}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+      <section aria-label="On-screen controls" data-testid="help-touch">
+        <h3 className={styles.groupTitle}>On-screen controls</h3>
+        <dl className={styles.helpList}>
+          {TOUCH_CONTROLS_HELP.map((row) => (
+            <div key={row.control} className={styles.helpRow}>
+              <dt>{row.action}</dt>
+              <dd className={styles.helpGesture}>{row.control}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+      <section aria-label="Game controller" data-testid="help-gamepad">
+        <h3 className={styles.groupTitle}>Game controller</h3>
+        <dl className={styles.helpList}>
+          {GAMEPAD_LAYOUT.map((row) => (
+            <div key={row.control} className={styles.helpRow}>
+              <dt>{row.action}</dt>
+              <dd className={styles.helpGesture}>{row.control}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+    </>
+  );
 
   return (
     <Dialog
@@ -43,6 +83,12 @@ export function ControlsHelp({ active }: { active: boolean }) {
       }
     >
       <div className={styles.help}>
+        {keyHints ? null : touchSections}
+        {keyHints ? null : (
+          <p className={styles.sectionHint} data-testid="help-keyboard-note">
+            With a keyboard connected:
+          </p>
+        )}
         {ACTION_GROUPS.map((group) => (
           <section key={group.title} aria-label={group.title}>
             <h3 className={styles.groupTitle}>{group.title}</h3>
@@ -73,44 +119,12 @@ export function ControlsHelp({ active }: { active: boolean }) {
             </dl>
             {group.title === 'Flying' && invertPitch ? (
               <p className={styles.sectionHint} data-testid="help-inverted">
-                Pitch keys are inverted (Settings, Controls).
+                Pitch is inverted for the keys and the sticks (Settings, Controls).
               </p>
             ) : null}
           </section>
         ))}
-        <section aria-label="Mouse and touch">
-          <h3 className={styles.groupTitle}>Mouse and touch</h3>
-          <dl className={styles.helpList}>
-            {POINTER_HELP.map((row) => (
-              <div key={row.gesture} className={styles.helpRow}>
-                <dt>{row.action}</dt>
-                <dd className={styles.helpGesture}>{row.gesture}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-        <section aria-label="On-screen controls" data-testid="help-touch">
-          <h3 className={styles.groupTitle}>On-screen controls</h3>
-          <dl className={styles.helpList}>
-            {TOUCH_CONTROLS_HELP.map((row) => (
-              <div key={row.control} className={styles.helpRow}>
-                <dt>{row.action}</dt>
-                <dd className={styles.helpGesture}>{row.control}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-        <section aria-label="Game controller" data-testid="help-gamepad">
-          <h3 className={styles.groupTitle}>Game controller</h3>
-          <dl className={styles.helpList}>
-            {GAMEPAD_LAYOUT.map((row) => (
-              <div key={row.control} className={styles.helpRow}>
-                <dt>{row.action}</dt>
-                <dd className={styles.helpGesture}>{row.control}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
+        {keyHints ? touchSections : null}
       </div>
     </Dialog>
   );

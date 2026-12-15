@@ -9,6 +9,8 @@
  *  - Brake button: full wheel brakes while held.
  * Levers (throttle, flaps, gear, parking brake) are set on ControlState directly by the
  * components; they have no "held" state to share.
+ * Settings > Controls > Invert pitch flips the stick's pitch on its way to the aircraft
+ * (`setInvertPitch`): pushing the finger up then raises the nose.
  */
 import type { DirectInputMixer } from './directInput';
 import { AxisSmoother, YAW_SMOOTHING } from './smoothing';
@@ -20,7 +22,7 @@ export type RudderDirection = -1 | 0 | 1;
 
 /** What the on-screen controls hold right now (tests and the e2e hook read this). */
 export interface TouchInputState {
-  /** -1..1, + = nose up. */
+  /** -1..1 as the finger holds it, + = nose up (Invert pitch not applied: see `pitchInverted`). */
   pitch: number;
   /** -1..1, + = roll right. */
   roll: number;
@@ -41,6 +43,7 @@ export class TouchInput {
   private rudderButton: RudderDirection = 0;
   private brake = false;
   private enabled = true;
+  private invertPitch = false;
   private readonly yaw = new AxisSmoother(YAW_SMOOTHING);
 
   constructor(private readonly mixer: Pick<DirectInputMixer, 'set' | 'release'>) {}
@@ -66,6 +69,16 @@ export class TouchInput {
 
   setBrake(held: boolean): void {
     this.brake = held;
+  }
+
+  /** false (default): pulling the finger down raises the nose, like a control column. true: the other way round. */
+  setInvertPitch(invert: boolean): void {
+    this.invertPitch = invert;
+  }
+
+  /** Invert pitch is on: the aircraft gets the opposite of `state.pitch`. */
+  get pitchInverted(): boolean {
+    return this.invertPitch;
   }
 
   /** Lets go of everything (controls hidden, a menu opened, focus lost). */
@@ -106,6 +119,7 @@ export class TouchInput {
       return;
     }
     const yaw = this.yaw.update(dt, this.rudderButton);
-    this.mixer.set(TOUCH_SOURCE, { pitch: this.pitch, roll: this.roll, yaw, brake: this.brake ? 1 : 0 });
+    const pitch = this.invertPitch ? -this.pitch : this.pitch;
+    this.mixer.set(TOUCH_SOURCE, { pitch: pitch + 0, roll: this.roll, yaw, brake: this.brake ? 1 : 0 });
   }
 }

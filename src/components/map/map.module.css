@@ -495,8 +495,15 @@
 }
 
 @media (max-width: 720px) {
+  /* Phones: the map opens as a page under the top row (the toolbar, 44 px, below the scenery
+   * notice when there is one), so neither the notice nor the toolbar covers the top of the map. */
+  .worldMap {
+    top: calc(max(calc(var(--safe-top) + 8px), calc(var(--banner-bottom, 0px) + 8px)) + 52px);
+    border-top: 1px solid var(--color-panel-border);
+  }
+
   .mapControls {
-    top: max(calc(var(--safe-top) + 8px), calc(var(--banner-bottom, 0px) + 8px));
+    top: 8px;
     left: calc(var(--safe-left) + 8px);
   }
 

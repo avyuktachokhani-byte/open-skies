@@ -164,7 +164,8 @@ test.describe('multiplayer', () => {
       });
 
       await test.step('B opens the share link, finds the room in the public list and joins by code', async () => {
-        await boot(b, `&room=${code}`);
+        // A share link opens the main menu (menu=1: not straight into flight as e2e runs otherwise do).
+        await boot(b, `&menu=1&room=${code}`);
         // The link opens the join flow with the code filled in.
         await expect(b.getByTestId('room-session')).toBeVisible({ timeout: 30_000 });
         await expect(b.getByTestId('room-code')).toHaveValue(code);
@@ -178,6 +179,27 @@ test.describe('multiplayer', () => {
         await expect(b.getByTestId('room-joined')).toBeVisible({ timeout: 30_000 });
         await expect(b.getByTestId('room-players')).toContainText('Alice');
         await expect(b.getByTestId('room-players')).toContainText('Bob');
+        // Still in the menu before his first flight, Bob is in Alice's room but not shown to her
+        // parked at the default start: no aircraft, no position.
+        const bobInMenu = await playerId(b);
+        await pressToolbar(a, 'rooms');
+        const bobRow = a.locator(`[data-testid="mp-player"][data-player-id="${bobInMenu}"]`);
+        await expect(bobRow).toContainText('Bob', { timeout: 30_000 });
+        await waitFrames(a, 30);
+        await expect(bobRow.getByTestId('mp-player-distance')).toHaveText('position not known yet');
+        expect((await remotes(a)).some((remote) => remote.id === bobInMenu)).toBe(false);
+        await a.getByTestId('mp-close').click();
+        await expect(a.getByTestId('multiplayer-panel')).toHaveCount(0);
+        // "Leave room" in the menu: Bob is out and Alice is told; then he joins again.
+        await b.getByTestId('room-leave').click();
+        await expect(b.getByTestId('room-joined')).toHaveCount(0);
+        await expect.poll(() => b.evaluate(() => window.__openSkies?.multiplayer?.status)).toBe('offline');
+        await expect(a.getByTestId('mp-notice').filter({ hasText: 'Bob left the room.' })).toBeVisible({ timeout: 15_000 });
+        await b.getByRole('tab', { name: 'Join' }).click();
+        await b.getByTestId('room-code').fill(code);
+        await b.getByTestId('room-nickname').fill('Bob');
+        await b.getByTestId('room-join').click();
+        await expect(b.getByTestId('room-joined')).toBeVisible({ timeout: 30_000 });
         // "Fly next to Alice": B is placed behind her, same heading, safe height.
         await expect(b.getByTestId('room-fly-to-friend')).toHaveText('Fly next to Alice', { timeout: 30_000 });
         await b.getByTestId('room-fly-to-friend').click();

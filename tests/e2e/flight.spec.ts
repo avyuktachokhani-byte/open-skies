@@ -687,6 +687,61 @@ test.describe('flight in the fixture world', () => {
     expect((await flightState(page)).view).toBe('cockpit');
     await expectClean(page, watch);
   });
+
+  test('warnings sound and show: the stall horn, then terrain ahead of the hill', async ({ page }, info) => {
+    const watch = await boot(page);
+    const audio = () =>
+      page.evaluate(() => {
+        const status = window.__openSkies?.environment?.audio;
+        if (status === undefined) {
+          throw new Error('audio hook missing');
+        }
+        return status;
+      });
+    // Sound starts with the player's first touch of the page (browsers forbid autoplay).
+    const box = page.viewportSize() ?? { width: 800, height: 600 };
+    if (info.project.use.hasTouch === true) {
+      await page.touchscreen.tap(box.width / 2, box.height * 0.3);
+    } else {
+      await page.mouse.click(box.width / 2, box.height * 0.3);
+    }
+    await expect.poll(async () => (await audio()).state, { timeout: 15_000 }).toBe('running');
+    expect((await audio()).warning).toBeNull();
+    await expect(page.locator('[data-testid^="hud-warning-"]')).toHaveCount(0);
+
+    // 1. Stall: 600 m up, engine idle, stick held fully back until the stall warner fires.
+    await spawn(page, -6000, -6000, 90, 'air', 600);
+    await page.evaluate(() => window.__openSkies?.setControls({ throttle: 0, pitch: 1 }));
+    expect(await advanceUntil(page, 40, 0.25, (t) => t.stallWarning || t.stalled)).toBe(true);
+    const stalling = await telemetry(page);
+    expect(stalling.onGround).toBe(false);
+    // The simulation holds still between advance() calls, so the warning stays on.
+    await expect.poll(async () => (await audio()).warning, { timeout: 15_000 }).toBe('stall');
+    await expect.poll(async () => (await audio()).alert, { timeout: 15_000 }).toBe('reed-horn');
+    const stallFlag = page.getByTestId('hud-warning-stall');
+    await expect(stallFlag).toBeVisible();
+    await expect(stallFlag).toHaveText(stalling.stalled ? 'STALL' : 'STALL WARNING');
+    // The warning is audible: the output carries sound.
+    await expect.poll(async () => (await audio()).level, { timeout: 15_000 }).toBeGreaterThan(0.002);
+
+    // 2. Terrain: level at 50 m above the flat ground, heading north for the 300 m hill.
+    await page.evaluate(() => window.__openSkies?.setControls({ throttle: 0.75, pitch: 0 }));
+    await spawn(page, FIXTURE.hill.eastM, -2000, 0, 'air', 50);
+    await expect.poll(async () => (await audio()).warning, { timeout: 15_000 }).toBeNull();
+    await expect(stallFlag).toBeHidden();
+    expect(await advanceUntil(page, 40, 0.25, (t, s) => t.hazard !== null || s.crashed !== null)).toBe(true);
+    const ahead = await telemetry(page);
+    expect((await flightState(page)).crashed).toBeNull();
+    expect(['terrain', 'pull-up']).toContain(ahead.hazard);
+    const hazard = ahead.hazard ?? 'terrain';
+    await expect.poll(async () => (await audio()).warning, { timeout: 15_000 }).toBe(hazard);
+    await expect.poll(async () => (await audio()).alert, { timeout: 15_000 }).toBe(hazard === 'pull-up' ? 'whoop' : 'caution');
+    const hazardFlag = page.getByTestId(`hud-warning-${hazard}`);
+    await expect(hazardFlag).toBeVisible();
+    await expect(hazardFlag).toHaveText(hazard === 'pull-up' ? 'PULL UP' : 'TERRAIN AHEAD');
+    await expect(hazardFlag).toHaveAttribute('data-tone', 'danger');
+    await expectClean(page, watch);
+  });
 });
 
 test.describe('@live flight over real terrain', () => {

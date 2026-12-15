@@ -10,7 +10,7 @@ import type { WeatherSystem } from '../weather/WeatherSystem';
 import { isWeatherPresetId, type CloudKind, type WeatherPresetId } from '../weather/presets';
 import type { WorldViewer } from '../viewer';
 import type { SkySystem } from './SkySystem';
-import { describeSolarTime, localClock } from './localTime';
+import { describeZone, zoneClock, type ZoneKind } from './timeZone';
 
 export interface E2ESky {
   realTime: boolean;
@@ -25,7 +25,10 @@ export interface E2ESky {
   localDate: string;
   localMinutes: number;
   utcOffsetMinutes: number;
-  /** "Solar time at 30.0° W". */
+  /** The aircraft's IANA time zone ('Etc/GMT+2' at sea), null for solar time. */
+  timeZone: string | null;
+  timeZoneKind: ZoneKind;
+  /** "Europe/Paris, UTC+1" / "nautical zone, UTC−2" / "solar time at 30.0° W, UTC−2". */
   timeLabel: string;
   shadows: boolean;
   hdr: boolean;
@@ -101,7 +104,8 @@ export function installEnvironmentE2E(api: OpenSkiesE2E, sources: EnvironmentE2E
   const environment: E2EEnvironment = {
     get sky(): E2ESky {
       const timeMs = sky.timeMs;
-      const clock = localClock(sky.localLonDeg, timeMs);
+      const zone = sky.localZone;
+      const clock = zoneClock(zone, timeMs);
       const params = sky.fx.params;
       return {
         realTime: sky.realTime,
@@ -113,7 +117,9 @@ export function installEnvironmentE2E(api: OpenSkiesE2E, sources: EnvironmentE2E
         localDate: clock.date,
         localMinutes: clock.minutes,
         utcOffsetMinutes: clock.offsetMinutes,
-        timeLabel: describeSolarTime(sky.localLonDeg),
+        timeZone: zone.id,
+        timeZoneKind: zone.kind,
+        timeLabel: describeZone(zone, clock.offsetMinutes),
         shadows: viewer.scene.shadowMap.enabled,
         hdr: viewer.scene.highDynamicRange,
         grade: [params.grade[0], params.grade[1], params.grade[2]],

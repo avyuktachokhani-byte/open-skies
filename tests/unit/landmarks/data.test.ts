@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { LANDMARKS, LANDMARKS_BY_ID, LANDMARK_REGIONS, landmarkById } from '@/data/landmarks';
+import { LANDMARK_VERIFICATION } from '@/data/landmarkVerification';
 
 /** The owner's list, verbatim: name, lat, lon (degrees, south / west negative). */
 const OWNER_LIST: [string, number, number][] = [
@@ -56,16 +57,18 @@ const OWNER_LIST: [string, number, number][] = [
 ];
 
 describe('landmark data', () => {
-  it('has the owner’s 50 places, in the owner’s order, at exactly the owner’s coordinates', () => {
+  it('has the owner’s 50 places, in the owner’s order, at the owner’s coordinates unless a verified fix moved one', () => {
     expect(LANDMARKS).toHaveLength(50);
     LANDMARKS.forEach((landmark, index) => {
       const [name, lat, lon] = OWNER_LIST[index];
       expect(landmark.name).toBe(name);
-      // Equal to 4 decimals: the list has 4 decimals.
-      expect(Math.round(landmark.latDeg * 1e4)).toBe(Math.round(lat * 1e4));
-      expect(Math.round(landmark.lonDeg * 1e4)).toBe(Math.round(lon * 1e4));
-      expect(Math.abs(landmark.latDeg - lat)).toBeLessThan(1e-9);
-      expect(Math.abs(landmark.lonDeg - lon)).toBeLessThan(1e-9);
+      // The verification record keeps the owner's coordinate; the one in use is its fix, if any.
+      const record = LANDMARK_VERIFICATION[landmark.id];
+      expect(Math.abs(record.given.latDeg - lat)).toBeLessThan(1e-9);
+      expect(Math.abs(record.given.lonDeg - lon)).toBeLessThan(1e-9);
+      const used = record.fixed ?? { latDeg: lat, lonDeg: lon };
+      expect(Math.abs(landmark.latDeg - used.latDeg)).toBeLessThan(1e-9);
+      expect(Math.abs(landmark.lonDeg - used.lonDeg)).toBeLessThan(1e-9);
     });
   });
 
@@ -80,8 +83,17 @@ describe('landmark data', () => {
       expect(landmark.description.length).toBeGreaterThan(20);
       expect(landmark.description.length).toBeLessThan(120);
       expect(landmark.description).not.toContain('\n');
-      // Left for the engineer who picks views by looking at each place.
-      expect(landmark.suggestedView).toBeUndefined();
+      // A first view, chosen by looking at each place (heading, distance, height, aim).
+      const view = landmark.suggestedView;
+      expect(view, landmark.id).toBeDefined();
+      expect(view?.headingDeg).toBeGreaterThanOrEqual(0);
+      expect(view?.headingDeg).toBeLessThan(360);
+      expect(view?.distanceM).toBeGreaterThanOrEqual(300);
+      expect(view?.distanceM).toBeLessThanOrEqual(20_000);
+      expect(view?.aglM).toBeGreaterThanOrEqual(50);
+      expect(view?.aglM).toBeLessThanOrEqual(2_000);
+      expect(view?.targetAglM).toBeGreaterThanOrEqual(0);
+      expect(view?.targetAglM).toBeLessThan(900);
       expect(LANDMARKS_BY_ID.get(landmark.id)).toBe(landmark);
       expect(landmarkById(landmark.id)).toBe(landmark);
     }

@@ -53,7 +53,7 @@ const SEARCH: Record<string, { query: string; osmName: RegExp; radiusM?: number 
   'las-vegas-strip': { query: 'Las Vegas Strip', osmName: /^Las Vegas (Strip|Boulevard)/i, radiusM: 2500 },
   'niagara-falls': { query: 'Horseshoe Falls, Niagara', osmName: /(Horseshoe Falls|American Falls|Niagara Falls)/i, radiusM: 2000 },
   'cn-tower': { query: 'CN Tower, Toronto', osmName: /^CN Tower/i },
-  'chichen-itza': { query: 'El Castillo, Chichen Itza', osmName: /(Castillo|Kukulk|Chich[eé]n)/i },
+  'chichen-itza': { query: 'Chichén Itzá', osmName: /(Castillo|Kukulk|Chich[eé]n)/i },
   'christ-the-redeemer': { query: 'Christ the Redeemer, Rio de Janeiro', osmName: /(Cristo Redentor|Christ the Redeemer)/i },
   'machu-picchu': { query: 'Machu Picchu', osmName: /Machu Picchu/i, radiusM: 2000 },
   'iguazu-falls': { query: 'Garganta del Diablo, Iguazú', osmName: /(Garganta del Diablo|Devil|Iguaz)/i, radiusM: 3000 },
@@ -107,22 +107,34 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /**
  * One request at a time, at most one per MIN_REQUEST_INTERVAL_MS. A connection that drops
  * before an answer (photon.komoot.io resets most TLS handshakes through this machine's proxy)
- * is retried up to MAX_ATTEMPTS times, waiting longer each time.
+ * is retried up to MAX_ATTEMPTS times, waiting longer each time. A "slow down" answer (429,
+ * 503, or Nominatim's 629 "bandwidth limit exceeded") is retried after a long pause; any other
+ * HTTP error is an answer and is not asked again.
  */
 const MAX_ATTEMPTS = 10;
+const SLOW_DOWN = new Set([429, 503, 629]);
+const SLOW_DOWN_PAUSE_MS = 30_000;
 
 async function politeFetch(url: string): Promise<Uint8Array> {
   for (let attempt = 1; ; attempt++) {
     const wait = lastRequestAt + MIN_REQUEST_INTERVAL_MS - Date.now();
     if (wait > 0) await sleep(wait);
     lastRequestAt = Date.now();
+    let status = 0;
     try {
       const response = await fetch(url, { headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'en' } });
+      status = response.status;
       if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
       return new Uint8Array(await response.arrayBuffer());
     } catch (error) {
-      // An HTTP error status is an answer: do not ask again.
-      if (attempt >= MAX_ATTEMPTS || (error instanceof Error && error.message.includes(': HTTP '))) throw error;
+      if (attempt >= MAX_ATTEMPTS) throw error;
+      if (SLOW_DOWN.has(status)) {
+        process.stderr.write(`HTTP ${status} from ${new URL(url).host}: pausing ${(SLOW_DOWN_PAUSE_MS * attempt) / 1000} s\n`);
+        await sleep(SLOW_DOWN_PAUSE_MS * attempt);
+        continue;
+      }
+      // Any other HTTP error status is an answer: do not ask again.
+      if (status !== 0) throw error;
       await sleep(Math.min(1500 * attempt, 8000));
     }
   }

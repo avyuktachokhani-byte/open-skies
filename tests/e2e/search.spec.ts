@@ -82,6 +82,16 @@ test.describe('place search', () => {
     await expect(options.first()).toContainText('Golden Gate Bridge');
     expect(traffic.geocode).toEqual([]);
 
+    // The clear button empties the box, closes the list and keeps the focus for typing again.
+    const clear = search.getByTestId('search-clear');
+    await clear.click();
+    await expect(input).toHaveValue('');
+    await expect(input).toBeFocused();
+    await expect(options).toHaveCount(0);
+    await expect(clear).toHaveCount(0);
+    await expect(search.getByTestId('search-submit')).toBeDisabled();
+    await expect(page.getByTestId('main-menu')).toBeVisible();
+
     // Coordinates: understood while typing, and by the server.
     await input.fill('48.8584, 2.2945');
     await expect(options.first()).toHaveAttribute('data-kind', 'coordinates');

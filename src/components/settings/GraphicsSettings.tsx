@@ -1,6 +1,6 @@
 'use client';
 
-import { RadioList, Toggle } from '@/components/ui';
+import { RadioList, Toggle, useKeyboardHints } from '@/components/ui';
 import { updateSettings, useSettingsStore } from '@/state/settingsStore';
 import { useWorldStore } from '@/state/worldStore';
 import { useKeyLabel } from './useKeyLabel';
@@ -12,7 +12,8 @@ export function GraphicsSettings() {
   const choice = useSettingsStore((state) => state.graphicsQuality);
   const showDebug = useSettingsStore((state) => state.showDebug);
   const inEffect = useWorldStore((state) => state.quality);
-  const debugKey = useKeyLabel('debug', true);
+  const keyLabel = useKeyLabel('debug', true);
+  const debugKey = useKeyboardHints() ? keyLabel : undefined;
 
   return (
     <div className={styles.tabBody}>

@@ -3,7 +3,7 @@
 import { useEffect, useRef } from 'react';
 import { useEngine } from '@/components/shell/EngineContext';
 import { Button, IconButton, useModal } from '@/components/ui';
-import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, PlaneIcon, SettingsIcon } from '@/components/ui/icons';
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoIcon, PlaneIcon, SettingsIcon } from '@/components/ui/icons';
 import { AIRCRAFT_DATA } from '@/sim/aircraft/data';
 import { closeOverlay, MENU_STEPS, openOverlay, updateMenuDraft, useUiStore, type MenuStep } from '@/state/uiStore';
 import { AircraftStep } from './AircraftStep';
@@ -120,6 +120,13 @@ export function MainMenu({ active }: { active: boolean }) {
               icon={<SettingsIcon />}
               data-testid="menu-settings"
               onClick={() => openOverlay({ kind: 'settings', tab: 'graphics' })}
+            />
+            <IconButton
+              plain
+              label="About and credits"
+              icon={<InfoIcon />}
+              data-testid="menu-credits"
+              onClick={() => openOverlay({ kind: 'credits' })}
             />
             {started ? (
               <IconButton plain label="Close the menu" icon={<CloseIcon />} data-testid="menu-close" onClick={closeOverlay} />

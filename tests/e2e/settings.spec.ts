@@ -177,4 +177,118 @@ test.describe('settings', () => {
     expect(Object.keys(((await savedSettings(page)) as { keyBindings: object }).keyBindings)).toEqual([]);
     await expectClean(page, watch);
   });
+
+  test('Cancel changes no key, in the capture and in the clash; Remove takes a key away', async ({ page }) => {
+    const watch = await boot(page);
+    const dialog = await openSettings(page, 'controls');
+    const viewKey = dialog.getByTestId('binding-view-key-0');
+    await expect(viewKey).toHaveAttribute('data-code', 'KeyC');
+
+    // Cancel while waiting for a key.
+    await viewKey.click();
+    await expect(dialog.getByTestId('binding-capture')).toBeVisible();
+    await dialog.getByTestId('binding-cancel').click();
+    await expect(dialog.getByTestId('binding-capture')).toBeHidden();
+    await expect(dialog.getByTestId('bindings-notice')).toContainText('Cancelled: no key changed.');
+    await expect(viewKey).toHaveAttribute('data-code', 'KeyC');
+    // A new key slot offers no Remove (there is nothing to remove yet).
+    await dialog.getByTestId('binding-view-add').click();
+    await expect(dialog.getByTestId('binding-capture')).toBeVisible();
+    await expect(dialog.getByTestId('binding-remove')).toHaveCount(0);
+    await dialog.getByTestId('binding-cancel').click();
+
+    // Cancel in the clash question: both keys stay where they were.
+    await dialog.getByTestId('binding-gear-key-0').click();
+    await page.keyboard.press('KeyF');
+    await expect(dialog.getByTestId('binding-conflict')).toBeVisible();
+    await dialog.getByTestId('binding-conflict').getByTestId('binding-cancel').click();
+    await expect(dialog.getByTestId('binding-conflict')).toBeHidden();
+    await expect(dialog.getByTestId('bindings-notice')).toContainText('Cancelled: no key changed.');
+    await expect(dialog.getByTestId('binding-gear-key-0')).toHaveAttribute('data-code', 'KeyG');
+    await expect(dialog.getByTestId('binding-flapsDown-key-0')).toHaveAttribute('data-code', 'KeyF');
+    // Nothing saved (no settings stored at all yet, or no key overrides).
+    expect(((await savedSettings(page)) as { keyBindings?: object } | null)?.keyBindings ?? {}).toEqual({});
+
+    // Remove: Switch view is left without a key, which is named and saved.
+    await viewKey.click();
+    await dialog.getByTestId('binding-remove').click();
+    await expect(dialog.getByTestId('binding-capture')).toBeHidden();
+    await expect(dialog.getByTestId('bindings-notice')).toContainText('Switch view: C removed.');
+    await expect(dialog.getByTestId('binding-view-none')).toBeVisible();
+    await expect(dialog.getByTestId('bindings-unbound')).toContainText('Switch view');
+    expect(await savedSettings(page)).toMatchObject({ keyBindings: { view: [] } });
+    await dialog.getByTestId('dialog-close').click();
+    await expect(dialog).toBeHidden();
+    // C no longer switches the view.
+    await page.keyboard.press('KeyC');
+    await page.waitForTimeout(300);
+    expect(await view(page)).toBe('external');
+    await expectClean(page, watch);
+  });
+
+  test('audio: the master volume scales the sound, 0 silences it, and it is kept', async ({ page }, info) => {
+    const watch = await boot(page);
+    const audio = () =>
+      page.evaluate(() => {
+        const status = window.__openSkies?.environment?.audio;
+        if (status === undefined) {
+          throw new Error('audio hook missing');
+        }
+        return status;
+      });
+    /** The median of a few output level readings (the level is measured every 0.1 s). */
+    const level = async () => {
+      const samples: number[] = [];
+      for (let i = 0; i < 7; i += 1) {
+        samples.push((await audio()).level);
+        await page.waitForTimeout(150);
+      }
+      return samples.sort((a, b) => a - b)[3];
+    };
+    // Sound starts with the player's first touch of the page.
+    const box = page.viewportSize() ?? { width: 800, height: 600 };
+    if (info.project.use.hasTouch === true) {
+      await page.touchscreen.tap(box.width / 2, box.height * 0.3);
+    } else {
+      await page.mouse.click(box.width / 2, box.height * 0.3);
+    }
+    await expect.poll(async () => (await audio()).state, { timeout: 15_000 }).toBe('running');
+    // The idling engine is audible at full volume.
+    await expect.poll(async () => (await audio()).level, { timeout: 15_000 }).toBeGreaterThan(0.002);
+    const full = await level();
+
+    const setMaster = async (value: string, shown: string) => {
+      const dialog = await openSettings(page, 'audio');
+      const master = dialog.getByTestId('settings-audio-master');
+      await master.fill(value);
+      await expect(master).toHaveAttribute('aria-valuetext', shown);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+    };
+
+    // A quarter of the volume: the output drops to about a quarter.
+    await setMaster('0.25', '25 %');
+    expect(await savedSettings(page)).toMatchObject({ audio: { master: 0.25 } });
+    await expect.poll(async () => (await audio()).state, { timeout: 15_000 }).toBe('running');
+    await expect.poll(level, { timeout: 15_000 }).toBeLessThan(full * 0.5);
+    const quarter = await level();
+    expect(quarter).toBeGreaterThan(full * 0.1);
+    expect((await audio()).audible).toBe(true);
+
+    // 0: silent, and the sound engine rests.
+    await setMaster('0', '0 %');
+    await expect.poll(async () => (await audio()).state, { timeout: 15_000 }).toBe('suspended');
+    const silent = await audio();
+    expect(silent.audible).toBe(false);
+    expect(silent.level).toBe(0);
+    expect(silent.muted).toBe(false);
+
+    // The choice survives a reload.
+    await page.reload();
+    await waitUntilReady(page);
+    expect(await savedSettings(page)).toMatchObject({ audio: { master: 0 } });
+    const dialog = await openSettings(page, 'audio');
+    await expect(dialog.getByTestId('settings-audio-master')).toHaveAttribute('aria-valuetext', '0 %');
+    await expectClean(page, watch);
+  });
 });

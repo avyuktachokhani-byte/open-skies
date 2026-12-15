@@ -3,7 +3,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { SearchBox } from '@/components/search/SearchBox';
 import { useEngine } from '@/components/shell/EngineContext';
-import { Button, IconButton, Panel, Tabs, tabPanelProps, type TabItem } from '@/components/ui';
+import { Button, IconButton, Panel, Tabs, tabPanelProps, useKeyboardHints, type TabItem } from '@/components/ui';
 import { CloseIcon } from '@/components/ui/icons';
 import type { SearchResult } from '@/data/gazetteer/search';
 import { formatRange } from '@/engine/render/RemoteAircraftTags';
@@ -248,6 +248,7 @@ function EveryoneGoTo() {
 
 function ChatTab() {
   const engine = useEngine();
+  const keyHints = useKeyboardHints();
   const id = useId();
   const chat = useMultiplayerStore((state) => state.chat);
   const logRef = useRef<HTMLOListElement>(null);
@@ -314,7 +315,7 @@ function ChatTab() {
       </form>
       <p className={styles.chatMeta}>
         <span className={draft.tooLong ? styles.fieldError : styles.fieldHint} role={problem !== null ? 'alert' : undefined} data-testid="mp-chat-error">
-          {problem ?? (draft.tooLong ? 'Too long to send.' : 'Enter sends. Esc closes.')}
+          {problem ?? (draft.tooLong ? 'Too long to send.' : keyHints ? 'Enter sends. Esc closes.' : '')}
         </span>
         <span id={`${id}-counter`} className={draft.tooLong ? styles.fieldError : styles.fieldHint} data-testid="mp-chat-counter">
           {draft.counter}

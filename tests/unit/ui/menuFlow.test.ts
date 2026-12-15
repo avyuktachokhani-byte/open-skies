@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { connectOverlaysToEngine, opensOnMainMenu, type PausableEngine } from '@/components/menu/overlayEngine';
+import { connectOverlaysToEngine, mountGameUi, opensOnMainMenu, type PausableEngine } from '@/components/menu/overlayEngine';
 import { startFlight, type FlightStarter } from '@/components/menu/startFlight';
 import type { EngineSettings } from '@/engine/Engine';
 import type { SpawnRequest, SpawnResult } from '@/engine/flight/FlightSystem';
@@ -115,6 +115,60 @@ describe('overlays and the engine', () => {
     stop();
     openOverlay({ kind: 'pause' });
     expect(engine).toMatchObject({ paused: false, keyboard: true });
+  });
+});
+
+describe('GameUi mounting (React development double mount)', () => {
+  const current = () => ({ aircraftId: 'c172s' as const, handlingMode: 'assisted' as const });
+
+  it('hands the engine back unpaused when it stops following the overlays while one is open', () => {
+    const engine = new FakeEngine();
+    const stop = connectOverlaysToEngine(engine);
+    openMainMenu('aircraft', current());
+    expect(engine).toMatchObject({ paused: true, keyboard: false });
+    stop();
+    expect(engine).toMatchObject({ paused: false, keyboard: true });
+    // Paused with P before the overlay: stays paused.
+    engine.paused = true;
+    const again = connectOverlaysToEngine(engine);
+    again();
+    expect(engine).toMatchObject({ paused: true, keyboard: true });
+  });
+
+  it('mount, unmount, mount for the same engine: one main menu, the draft kept, the engine held once', () => {
+    const engine = new FakeEngine();
+    const unmount = mountGameUi(engine, '', current);
+    expect(uiStore.getState()).toMatchObject({ overlays: [{ kind: 'main-menu' }], started: false });
+    expect(engine).toMatchObject({ paused: true, keyboard: false });
+    // A component's passive effect between the two mounts (a share link opening the room step).
+    updateMenuDraft({ step: 'session', session: 'room' });
+    unmount();
+    expect(engine).toMatchObject({ paused: false, keyboard: true });
+
+    const unmountAgain = mountGameUi(engine, '', current);
+    expect(uiStore.getState()).toMatchObject({ overlays: [{ kind: 'main-menu' }], menu: { step: 'session', session: 'room' } });
+    expect(engine).toMatchObject({ paused: true, keyboard: false });
+    // Flying from the menu lets the simulation run and gives the keys back.
+    closeAllOverlays(true);
+    expect(engine).toMatchObject({ paused: false, keyboard: true });
+    // Closing the pause menu with X goes back to how it was (not paused): no stray pause left
+    // from the first mount.
+    openOverlay({ kind: 'pause' });
+    closeOverlay();
+    expect(engine).toMatchObject({ paused: false, keyboard: true });
+    unmountAgain();
+  });
+
+  it('starts afresh for a new engine (retry after a failure), and flies at once in e2e runs', () => {
+    const first = new FakeEngine();
+    mountGameUi(first, '', current)();
+    uiStore.setState({ started: true, overlays: [{ kind: 'pause' }] });
+
+    const second = new FakeEngine();
+    const unmount = mountGameUi(second, '?e2e=1', current);
+    expect(uiStore.getState()).toMatchObject({ overlays: [], started: true });
+    expect(second).toMatchObject({ paused: false, keyboard: true });
+    unmount();
   });
 });
 

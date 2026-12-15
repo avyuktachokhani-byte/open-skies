@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { CloseIcon, LocateIcon, MapPinIcon, PlaneIcon } from '@/components/ui/icons';
+import { useKeyboardHints } from '@/components/ui/useKeyboardHints';
 import { GAZETTEER_CREDITS } from '@/data/gazetteer/credits';
 import { coordinateResult, searchPlaces, type SearchResult, type SearchResultKind } from '@/data/gazetteer/search';
 import { useClientGazetteer } from './clientGazetteer';
@@ -74,6 +75,8 @@ type ServerState =
  */
 export function SearchBox({ onSelect, label = 'Search for a place', autoFocus = false, limit = 8 }: SearchBoxProps) {
   const id = useId();
+  // "Press Enter" on a keyboard; on a touch-only device the Search button (or the on-screen keyboard's own).
+  const submitHint = useKeyboardHints() ? 'Press Enter' : 'Tap Search';
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const [text, setText] = useState('');
@@ -195,7 +198,7 @@ export function SearchBox({ onSelect, label = 'Search for a place', autoFocus = 
   } else if (trimmed !== '' && status === 'failed' && suggestions.length === 0) {
     statusText = (
       <>
-        Place names could not be loaded. Press Enter to search on the server, or{' '}
+        Place names could not be loaded. {submitHint} to search on the server, or{' '}
         <button type="button" className={styles.linkButton} onClick={retry}>
           try again
         </button>
@@ -203,7 +206,7 @@ export function SearchBox({ onSelect, label = 'Search for a place', autoFocus = 
       </>
     );
   } else if (trimmed !== '' && status === 'ready' && suggestions.length === 0) {
-    statusText = 'No match yet. Press Enter to search addresses and more places.';
+    statusText = `No match yet. ${submitHint} to search addresses and more places.`;
   }
   const expanded = options.length > 0;
   const activeIndex = active >= 0 && active < options.length ? active : -1;

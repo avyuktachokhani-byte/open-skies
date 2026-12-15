@@ -396,6 +396,21 @@
   color: var(--color-text-dim);
 }
 
+/* --- A panel open on the right: Time & weather (340 px wide, environment.module.css) or the room
+ * panel (360 px, multiplayer.module.css), both 12 px from the edge. On wide screens the altitude
+ * readout moves to the panel's left instead of being covered by it. Phones: the panels span the
+ * screen under the toolbar (the readouts come back when they close). --- */
+
+@media (min-width: 721px) and (min-height: 501px) {
+  .hud[data-right-panel='environment'] .altitude {
+    right: calc(var(--safe-right) + 12px + 340px + 16px);
+  }
+
+  .hud[data-right-panel='rooms'] .altitude {
+    right: calc(var(--safe-right) + 12px + 360px + 16px);
+  }
+}
+
 /* --- Phones and narrow windows --- */
 
 @media (max-width: 720px) {
@@ -404,7 +419,8 @@
   .hud {
     --hud-top: max(calc(var(--safe-top) + 8px), calc(var(--banner-bottom, 0px) + 8px));
     --hud-row2: calc(var(--hud-top) + 54px);
-    --hud-row3: calc(var(--hud-row2) + 104px);
+    /* Below the toolbar's "More" list while it is open (--more-menu-bottom, toolbar/Toolbar.tsx). */
+    --hud-row3: max(calc(var(--hud-row2) + 104px), calc(var(--more-menu-bottom, 0px) + 10px));
   }
 
   .speed,

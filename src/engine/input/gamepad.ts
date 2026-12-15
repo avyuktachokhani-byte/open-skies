@@ -13,6 +13,8 @@
  *  - While disabled (a menu or dialog is open) nothing reaches the aircraft, but the readings
  *    are still made, so the settings screen can show the sticks moving, and a button held
  *    while the menu closes does not fire when it closes.
+ *  - Settings > Controls > Invert pitch flips the sticks' pitch on its way to the aircraft
+ *    (`setInvertPitch`), as it flips the pitch keys and the on-screen stick.
  */
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { DirectInputMixer } from './directInput';
@@ -97,6 +99,7 @@ export class GamepadInput {
   private readonly source: GamepadSource | null;
   private readonly now: () => number;
   private enabled = true;
+  private invertPitch = false;
   private reading: PadReading = IDLE_READING;
   private heldBefore: ReadonlySet<GamepadPressAction> = new Set();
   private brakeBefore = false;
@@ -121,6 +124,23 @@ export class GamepadInput {
 
   get isEnabled(): boolean {
     return this.enabled;
+  }
+
+  /**
+   * Settings > Controls > Invert pitch. false (default): pushing a stick forward lowers the nose,
+   * like a control column; true: forward raises it. Pitch trim (the shoulder buttons) is not flipped.
+   */
+  setInvertPitch(invert: boolean): void {
+    this.invertPitch = invert;
+  }
+
+  get pitchInverted(): boolean {
+    return this.invertPitch;
+  }
+
+  /** The pitch the aircraft gets from the last poll: `current.pitch`, flipped when Invert pitch is on. */
+  get appliedPitch(): number {
+    return (this.invertPitch ? -this.reading.pitch : this.reading.pitch) + 0;
   }
 
   /** false while a menu is open: readings stop reaching the aircraft and held positions are released. */
@@ -168,7 +188,7 @@ export class GamepadInput {
     }
     const reading = this.reading;
     this.deps.mixer.set(GAMEPAD_SOURCE, {
-      pitch: reading.pitch,
+      pitch: this.appliedPitch,
       roll: reading.roll,
       yaw: reading.yaw,
       brake: reading.brake ? 1 : 0,

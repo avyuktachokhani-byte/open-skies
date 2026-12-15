@@ -14,8 +14,10 @@
  * (Cesium's own asset files) around the current date; until it arrives Cesium uses its simpler
  * Earth-rotation model, which is within 0.4 degrees (tests/unit/environment/solar.test.ts).
  *
- * Local time is mean solar time at the aircraft's longitude (no time-zone data; see
- * localTime.ts), and the panel says so.
+ * Local time is the civil time of the time zone the aircraft is in (timeZone.ts: an offline
+ * lat/lon -> IANA zone lookup, the browser's Intl for the offset including daylight saving time,
+ * nautical time over the open sea), with mean solar time (localTime.ts) only as the fallback for
+ * a zone the browser does not know.
  */
 import {
   Cartesian3,
@@ -35,9 +37,9 @@ import type { WorldViewer } from '../viewer';
 import type { QualityManager } from '../qualityApplier';
 import { AtmosphereFx, extinctionForVisibility } from './atmosphereFx';
 import { hazeColor, sceneGrade } from './grading';
-import { describeSolarTime, instantFromLocal, localClock } from './localTime';
 import { daylightFactor, solarDay, solarPosition } from './solar';
 import { sunAzimuthElevation } from './sunDirection';
+import { describeZone, zoneAt, zoneClock, zoneInstant, zoneOffsetMinutes, type LocalZone } from './timeZone';
 
 /** In real-time mode the clock may drift this far from the system clock before it is re-synchronised. */
 const REAL_TIME_TOLERANCE_MS = 2_000;
@@ -52,6 +54,8 @@ const SHADOW_MIN_SUN_DEG = 3;
 const SHADOW_MIN_SUNLIGHT = 0.6;
 /** Half-width of the window of IAU 2006 data preloaded around the current date, days. */
 const ICRF_WINDOW_DAYS = 10;
+/** The time zone is looked up again when the aircraft has moved this far, degrees (about 1 km). */
+const ZONE_CELL_DEG = 0.01;
 
 export interface SkySystemOptions {
   viewer: WorldViewer;
@@ -82,6 +86,7 @@ export class SkySystem implements EngineSubsystem {
   private disposed = false;
   private readonly scratchUp = new Cartesian3();
   private readonly scratchTime = new JulianDate();
+  private zoneCache: { latKey: number; lonKey: number; zone: LocalZone } | null = null;
 
   constructor(options: SkySystemOptions) {
     this.viewer = options.viewer;
@@ -117,9 +122,24 @@ export class SkySystem implements EngineSubsystem {
     return daylightFactor(this.cameraSunElevation);
   }
 
-  /** Longitude local (mean solar) time is reckoned from: the aircraft's, degrees east. */
+  /** The aircraft's longitude, degrees east (solar time, the fallback, is reckoned from it). */
   get localLonDeg(): number {
     return this.aircraftLonDeg();
+  }
+
+  /** The time zone the aircraft is in now (civil, nautical, or solar as the fallback). */
+  get localZone(): LocalZone {
+    const latDeg = this.aircraftLatDeg();
+    const lonDeg = this.aircraftLonDeg();
+    const latKey = Math.round(latDeg / ZONE_CELL_DEG);
+    const lonKey = Math.round(lonDeg / ZONE_CELL_DEG);
+    const cached = this.zoneCache;
+    if (cached !== null && cached.latKey === latKey && cached.lonKey === lonKey) {
+      return cached.zone;
+    }
+    const zone = zoneAt(latDeg, lonDeg, { utcMs: this.timeMs });
+    this.zoneCache = { latKey, lonKey, zone };
+    return zone;
   }
 
   /** true: follow the real current instant; false: keep the present world time and let it run on. */
@@ -132,13 +152,14 @@ export class SkySystem implements EngineSubsystem {
   }
 
   /**
-   * Sets the world clock to a local (mean solar) date and time of day at the aircraft and leaves
-   * real-time mode. The clock then runs on at normal speed.
+   * Sets the world clock to a local (civil: the aircraft's time zone, daylight saving included)
+   * date and time of day at the aircraft and leaves real-time mode. The clock then runs on at
+   * normal speed.
    * @param date 'YYYY-MM-DD'.
    * @param minutes after local midnight, 0..1440.
    */
   setLocalTime(date: string, minutes: number): void {
-    this.setInstant(instantFromLocal(this.aircraftLonDeg(), date, minutes));
+    this.setInstant(zoneInstant(this.localZone, date, minutes));
   }
 
   /** Sets the world clock to an instant (Unix ms, UTC) and leaves real-time mode. */
@@ -317,11 +338,14 @@ export class SkySystem implements EngineSubsystem {
     const timeMs = this.timeMs;
     const latDeg = this.aircraftLatDeg();
     const lonDeg = this.aircraftLonDeg();
-    const clock = localClock(lonDeg, timeMs);
+    const zone = this.localZone;
+    const clock = zoneClock(zone, timeMs);
     // The solar day that contains the local noon of today.
-    const localMidnightUtc = instantFromLocal(lonDeg, clock.date, 0);
-    const day = solarDay(localMidnightUtc + 12 * 3_600_000, latDeg, lonDeg);
-    const toLocalMinutes = (ms: number | null) => (ms === null ? null : (ms - localMidnightUtc) / 60_000);
+    const day = solarDay(zoneInstant(zone, clock.date, 12 * 60), latDeg, lonDeg);
+    // Minutes after today's local midnight on the local clock (right across a daylight-saving change).
+    const midnightWall = Date.parse(`${clock.date}T00:00:00Z`);
+    const toLocalMinutes = (ms: number | null) =>
+      ms === null ? null : (ms + zoneOffsetMinutes(zone, ms) * 60_000 - midnightWall) / 60_000;
     const view = this.weather.view;
     environmentStore.setState({
       realTime: this.isRealTime,
@@ -329,7 +353,9 @@ export class SkySystem implements EngineSubsystem {
       localDate: clock.date,
       localMinutes: clock.minutes,
       utcOffsetMinutes: clock.offsetMinutes,
-      timeBasisLabel: describeSolarTime(lonDeg),
+      timeZone: zone.id,
+      timeZoneKind: zone.kind,
+      timeBasisLabel: describeZone(zone, clock.offsetMinutes),
       sunElevationDeg: this.sunElevation,
       sunriseMinutes: toLocalMinutes(day.sunriseMs),
       sunsetMinutes: toLocalMinutes(day.sunsetMs),

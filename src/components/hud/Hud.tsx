@@ -3,10 +3,13 @@
 import { useKeyLabel } from '@/components/settings/useKeyLabel';
 import { useEngine } from '@/components/shell/EngineContext';
 import { DangerIcon, WarningIcon } from '@/components/ui/icons';
+import { useKeyboardHints } from '@/components/ui/useKeyboardHints';
 import type { Engine } from '@/engine/Engine';
 import { APPROACH_AGL_M, describeApproach } from '@/lib/approach';
 import { formatAltitude, type UnitSystem } from '@/lib/units';
+import { useEnvironmentStore } from '@/state/environmentStore';
 import { useFlightStore } from '@/state/flightStore';
+import { useMultiplayerStore } from '@/state/multiplayerStore';
 import { useSettingsStore } from '@/state/settingsStore';
 import { useUiStore } from '@/state/uiStore';
 import { useWorldStore } from '@/state/worldStore';
@@ -39,7 +42,10 @@ export function Hud() {
   const overlayOpen = useUiStore((state) => state.overlays.length > 0);
   const mainMenuOpen = useUiStore((state) => state.overlays.some((overlay) => overlay.kind === 'main-menu'));
   const destination = useUiStore((state) => state.destination);
+  const environmentPanelOpen = useEnvironmentStore((state) => state.panelOpen);
+  const roomPanelOpen = useMultiplayerStore((state) => state.panelOpen);
   const pauseKey = useKeyLabel('pause');
+  const keyHints = useKeyboardHints();
   useBannerClearance();
 
   const model = useTelemetry(
@@ -55,7 +61,14 @@ export function Hud() {
   const PlaceName = HUD_SLOTS.PlaceName;
 
   return (
-    <div className={styles.hud} data-testid="hud" data-view={view} data-aircraft={aircraftId}>
+    <div
+      className={styles.hud}
+      data-testid="hud"
+      data-view={view}
+      data-aircraft={aircraftId}
+      // The right-hand panel that is open (the altitude readout moves aside for it; hud.module.css).
+      data-right-panel={overlayOpen ? undefined : environmentPanelOpen ? 'environment' : roomPanelOpen ? 'rooms' : undefined}
+    >
       {flying ? <Readouts model={model} /> : null}
       {flying && PlaceName !== null ? (
         <div className={styles.placeSlot} aria-label="Current place">
@@ -67,7 +80,7 @@ export function Hud() {
         <div className={styles.paused} data-testid="hud-paused" role="status">
           <PauseGlyph />
           <span>Paused</span>
-          {pauseKey !== undefined ? <span className={styles.pausedHint}>{pauseKey} to resume</span> : null}
+          {pauseKey !== undefined && keyHints ? <span className={styles.pausedHint}>{pauseKey} to resume</span> : null}
         </div>
       ) : null}
       {spawn.phase === 'loading' && crash === null ? (
@@ -177,7 +190,9 @@ function Warnings({ model }: { model: HudModel }) {
 
 function SpawnOverlay({ progress, destination, units }: { progress: number; destination: string | null; units: UnitSystem }) {
   const percent = Math.round(progress * 100);
-  const approach = describeApproach(units);
+  // A landmark's suggested view can set its own start distance and height (src/lib/approach.ts).
+  const placed = useUiStore((state) => state.destinationApproach);
+  const approach = describeApproach(units, placed === null ? {} : { suggestedDistanceM: placed.distanceM, suggestedAglM: placed.aglM });
   return (
     <div className={styles.centreCard} data-testid="spawn-overlay" role="status">
       <span className={styles.cardTitle} data-testid="spawn-title">

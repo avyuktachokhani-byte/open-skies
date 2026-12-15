@@ -1,6 +1,7 @@
 'use client';
 
 import { createContext, useContext, type ReactNode } from 'react';
+import { useKeyboardHints } from '@/components/ui/useKeyboardHints';
 import styles from './toolbar.module.css';
 
 /** Where a toolbar button is drawn: on the bar (icon only) or in the "More" list (icon and label). */
@@ -15,7 +16,7 @@ export interface ToolbarButtonProps {
   onPress: () => void;
   /** For buttons that show whether something is open / on (aria-pressed). */
   pressed?: boolean;
-  /** Keyboard shortcut shown in the tooltip, e.g. "C". */
+  /** Keyboard shortcut shown in the tooltip and the "More" list, e.g. "C" (not on touch-only devices). */
   shortcut?: string;
   testId?: string;
   /**
@@ -34,8 +35,9 @@ function badgeText(count: number): string {
  * The one button component every toolbar item uses (see items.tsx). It renders as a 44 px icon
  * button on the bar and as a labelled row when the toolbar has moved it into its "More" list.
  */
-export function ToolbarButton({ label, icon, onPress, pressed, shortcut, testId, badge }: ToolbarButtonProps) {
+export function ToolbarButton({ label, icon, onPress, pressed, shortcut: key, testId, badge }: ToolbarButtonProps) {
   const placement = useContext(ToolbarPlacementContext);
+  const shortcut = useKeyboardHints() ? key : undefined;
   const tooltip = shortcut === undefined ? label : `${label} (${shortcut})`;
   const count =
     badge !== undefined && badge > 0 ? (
@@ -56,7 +58,11 @@ export function ToolbarButton({ label, icon, onPress, pressed, shortcut, testId,
         {icon}
         <span className={styles.listLabel}>{label}</span>
         {count}
-        {shortcut !== undefined ? <span className={styles.listShortcut}>{shortcut}</span> : null}
+        {shortcut !== undefined ? (
+          <span className={styles.listShortcut} data-testid="toolbar-shortcut">
+            {shortcut}
+          </span>
+        ) : null}
       </button>
     );
   }

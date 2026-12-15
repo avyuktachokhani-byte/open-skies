@@ -158,6 +158,25 @@ function GameSession({ onRetry, children }: GameSessionProps) {
     });
   }, [engine]);
 
+  // Invert pitch also flips the controller sticks and the on-screen stick. The engine's
+  // applySettings passes it to the keyboard only, so it is set on those two devices here, at boot
+  // and on every change.
+  useEffect(() => {
+    if (engine === null) {
+      return undefined;
+    }
+    const apply = (invert: boolean) => {
+      engine.gamepad.setInvertPitch(invert);
+      engine.touch.setInvertPitch(invert);
+    };
+    apply(settingsStore.getState().invertPitch);
+    return settingsStore.subscribe((state, previous) => {
+      if (state.invertPitch !== previous.invertPitch) {
+        apply(state.invertPitch);
+      }
+    });
+  }, [engine]);
+
   if (support !== null && !support.available) {
     return <WebGLUnavailable onRetry={onRetry} />;
   }

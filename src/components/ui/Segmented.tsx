@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useRef, type KeyboardEvent } from 'react';
+import { useId, useRef, type CSSProperties, type KeyboardEvent } from 'react';
 import styles from './ui.module.css';
 
 export interface SegmentOption<T extends string> {
@@ -17,11 +17,16 @@ export interface SegmentedProps<T extends string> {
   value: T;
   onChange: (value: T) => void;
   hint?: string;
+  /**
+   * Lay the choices out in rows of this many (default: all in one row). For labels too long to
+   * share one row in a narrow panel.
+   */
+  columns?: number;
   testId?: string;
 }
 
 /** A row of mutually exclusive choices (WAI-ARIA radio group: arrow keys move and select). */
-export function Segmented<T extends string>({ label, options, value, onChange, hint, testId }: SegmentedProps<T>) {
+export function Segmented<T extends string>({ label, options, value, onChange, hint, columns, testId }: SegmentedProps<T>) {
   const labelId = useId();
   const groupRef = useRef<HTMLDivElement>(null);
 
@@ -49,7 +54,8 @@ export function Segmented<T extends string>({ label, options, value, onChange, h
         ref={groupRef}
         role="radiogroup"
         aria-labelledby={labelId}
-        className={styles.segmented}
+        className={columns === undefined ? styles.segmented : `${styles.segmented} ${styles.segmentedRows}`}
+        style={columns === undefined ? undefined : ({ '--segment-columns': columns } as CSSProperties)}
         data-testid={testId}
         onKeyDown={onKeyDown}
       >

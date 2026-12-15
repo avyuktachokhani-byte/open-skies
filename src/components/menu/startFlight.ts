@@ -54,13 +54,13 @@ export async function startFlight(engine: FlightStarter, choice: FlightChoice): 
     mode: 'air',
     aglM: approach.aglM,
   });
-  uiStore.setState({ destination: target.name });
+  uiStore.setState({ destination: target.name, destinationApproach: { distanceM: approach.distanceM, aglM: approach.aglM } });
   closeAllOverlays(true);
   try {
     return await spawning;
   } finally {
     if (uiStore.getState().destination === target.name) {
-      uiStore.setState({ destination: null });
+      uiStore.setState({ destination: null, destinationApproach: null });
     }
   }
 }

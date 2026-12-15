@@ -45,7 +45,8 @@ function readLive(engine: Engine): LiveReading {
   const reading = engine.gamepad.current;
   const round = (value: number) => Math.round(value * 50) / 50;
   return {
-    pitch: round(reading.pitch),
+    // What the aircraft gets: Invert pitch (Settings > Controls) applied.
+    pitch: round(engine.gamepad.appliedPitch),
     roll: round(reading.roll),
     yaw: round(reading.yaw),
     throttleRate: round(reading.throttleRate),

@@ -15,7 +15,7 @@ import { Model } from '../../lib/model';
 import { box, ellipsoid, extrude } from '../../lib/primitives';
 import { Soup } from '../../lib/soup';
 import { boxShape, pyramidShape, steppedPyramid } from '../parts';
-import type { CollisionShape, LandmarkDefinition, LandmarkPart, PublishedDimension } from '../types';
+import type { CollisionShape, LandmarkDefinition, LandmarkPart, LandmarkTerrainZone, PublishedDimension } from '../types';
 
 const PALETTE = {
   limestone: { color: '#c8ad84', metallic: 0, roughness: 0.92 },
@@ -216,6 +216,46 @@ const parts: LandmarkPart[] = [
   { node: 'sphinx', samples: ring([-326, SPHINX_Z], 25).concat(ring([-326, SPHINX_Z], 12)), rule: 'median', baseY: 0 },
 ];
 
+/**
+ * The 30 m elevation data holds Khufu and Khafre as sand-cone mounds displaced about 50 m to the
+ * south-east of the real pyramids (up to 47 m above the plateau at Khufu, 52 m at Khafre), which
+ * poke through the lower faces of our models; Menkaure and the queens' pyramids show as smaller
+ * bumps. Each pyramid stands on a levelled rock platform, so its footprint plus a margin is
+ * flattened to the level of the plateau around it: the median of the data on the same ring the
+ * placement samples (metres above sea level, measured with the game's terrain pipeline, z14:
+ * Khufu 59.9, Khafre 70.4, Menkaure 70.1, the queens east of Khufu 59.0, south of Menkaure
+ * 67.6), blending into the data over 25-40 m. The Sphinx stands in its quarry, which the data
+ * shows correctly: no zone.
+ */
+function platform(centre: readonly [number, number], halfX: number, halfZ: number, heightMslM: number, blendM: number): LandmarkTerrainZone {
+  const [cx, cz] = centre;
+  return {
+    shape: {
+      kind: 'polygon',
+      points: [
+        [cx - halfX, cz - halfZ],
+        [cx + halfX, cz - halfZ],
+        [cx + halfX, cz + halfZ],
+        [cx - halfX, cz + halfZ],
+      ],
+    },
+    mode: 'flatten',
+    heightMslM,
+    blendM,
+  };
+}
+
+const terrain: LandmarkTerrainZone[] = [
+  // The mound reaches 30 m beyond Khufu's east face.
+  platform(KHUFU.centre, KHUFU.sizeX / 2 + 30, KHUFU.sizeZ / 2 + 30, 59.9, 40),
+  platform(KHAFRE.centre, KHAFRE.sizeX / 2 + 25, KHAFRE.sizeZ / 2 + 25, 70.4, 40),
+  platform(MENKAURE.centre, MENKAURE.sizeX / 2 + 15, MENKAURE.sizeZ / 2 + 15, 70.1, 30),
+  // The three queens east of Khufu (x 192.6 west = 192.6 m east of Khufu), one platform.
+  platform([QUEENS_G1[1].centre[0], (QUEENS_G1[0].centre[1] + QUEENS_G1[2].centre[1]) / 2], 24 + 10, (QUEENS_G1[0].centre[1] - QUEENS_G1[2].centre[1]) / 2 + 24 + 10, 59.0, 25),
+  // The three south of Menkaure.
+  platform([(QUEENS_G3[0].centre[0] + QUEENS_G3[2].centre[0]) / 2, QUEENS_G3[1].centre[1]], (QUEENS_G3[2].centre[0] - QUEENS_G3[0].centre[0]) / 2 + 18 + 10, 18 + 10, 67.6, 25),
+];
+
 const dimensions: PublishedDimension[] = [
   { what: 'Khufu height today', valueM: 138.5, toleranceM: 0.5, measure: { kind: 'max', axis: 'y', node: 'khufu' }, source: WIKI_KHUFU },
   { what: 'Khufu base side', valueM: 230.33, toleranceM: 0.5, measure: { kind: 'extent', axis: 'x', node: 'khufu' }, source: WIKI_KHUFU },
@@ -256,6 +296,7 @@ const definition: LandmarkDefinition = {
       ],
     },
   ],
+  terrain,
   placement: {
     // A ring 170 m from Khufu's centre: the elevation data has a displaced mound over the
     // pyramid (up to 35 m above the plateau 120 m east of the centre), so it is sampled clear of it.

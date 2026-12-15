@@ -345,6 +345,30 @@ test.describe('game controllers', () => {
     const section = dialog.getByTestId('settings-gamepad');
     await expect(section.getByTestId('gamepad-pad')).toHaveText(/Xbox Wireless Controller.*Standard layout/);
     await expect(section.getByTestId('gamepad-live-pitch')).toHaveAttribute('aria-valuenow', '100');
+    // Every meter follows its control: roll (left stick across; the stick's travel is a circle, so
+    // it is centred fore and aft first), rudder (triggers), throttle (right stick).
+    await pad.axis(0, AXIS.leftY, 0);
+    await pad.axis(0, AXIS.leftX, -1);
+    await pad.button(0, B.rt, 1);
+    await pad.axis(0, AXIS.rightY, -1);
+    await expect(section.getByTestId('gamepad-live-roll')).toHaveAttribute('aria-valuenow', '-100');
+    await expect(section.getByTestId('gamepad-live-yaw')).toHaveAttribute('aria-valuenow', '100');
+    await expect(section.getByTestId('gamepad-live-throttle')).toHaveAttribute('aria-valuenow', '100');
+    await pad.button(0, B.rt, 0);
+    await pad.button(0, B.lt, 1);
+    await expect(section.getByTestId('gamepad-live-yaw')).toHaveAttribute('aria-valuenow', '-100');
+    await pad.axis(0, AXIS.leftX, 0);
+    await pad.button(0, B.lt, 0);
+    await pad.axis(0, AXIS.rightY, 0);
+    await pad.axis(0, AXIS.leftY, 1);
+    await expect(section.getByTestId('gamepad-live-roll')).toHaveAttribute('aria-valuenow', '0');
+    await expect(section.getByTestId('gamepad-live-yaw')).toHaveAttribute('aria-valuenow', '0');
+    await expect(section.getByTestId('gamepad-live-throttle')).toHaveAttribute('aria-valuenow', '0');
+    // Invert pitch flips the stick too: the meter shows what the aircraft will get.
+    await dialog.getByTestId('settings-invert-pitch').click();
+    await expect(section.getByTestId('gamepad-live-pitch')).toHaveAttribute('aria-valuenow', '-100');
+    await dialog.getByTestId('settings-invert-pitch').click();
+    await expect(section.getByTestId('gamepad-live-pitch')).toHaveAttribute('aria-valuenow', '100');
     await pad.button(0, B.a, 1);
     await expect(section.getByTestId('gamepad-live-pressed')).toHaveText('Pressed: gear');
     await pad.button(0, B.a, 0);
@@ -407,9 +431,38 @@ test.describe('game controllers', () => {
     expect(state.controls.roll).toBeCloseTo(state.touch.roll + state.gamepad.reading.roll, 5);
     await pad.axis(0, AXIS.leftX, 0);
     await touch('touchEnd', []);
-    await cdp.detach();
     await poll(page);
     expect((await api(page)).controls.roll).toBe(0);
+
+    // Invert pitch (Settings > Controls) flips the on-screen stick and the controller alike.
+    await page.getByTestId('toolbar-more').click();
+    await page.getByTestId('toolbar-settings').click();
+    const dialog = page.getByTestId('settings-dialog');
+    await dialog.locator('#settings-tab-controls').click();
+    await dialog.getByTestId('settings-invert-pitch').click();
+    await expect(dialog.getByTestId('settings-invert-pitch')).toHaveAttribute('aria-checked', 'true');
+    await dialog.getByTestId('dialog-close').click();
+    await expect(dialog).toBeHidden();
+    // Finger pulled down: nose up normally, nose down now.
+    await touch('touchStart', [{ x, y }]);
+    for (let i = 1; i <= 4; i += 1) {
+      await touch('touchMove', [{ x, y: y + 8 * i }]);
+    }
+    await poll(page);
+    state = await api(page);
+    expect(state.touch.pitch).toBeGreaterThan(0.2);
+    expect(state.controls.pitch).toBeCloseTo(-state.touch.pitch, 5);
+    // Controller stick pulled back: also nose down now, adding to the finger.
+    await pad.axis(0, AXIS.leftY, 0.5);
+    await poll(page);
+    state = await api(page);
+    expect(state.gamepad.reading.pitch).toBeGreaterThan(0.1);
+    expect(state.controls.pitch).toBeCloseTo(-Math.min(1, state.touch.pitch + state.gamepad.reading.pitch), 5);
+    await pad.axis(0, AXIS.leftY, 0);
+    await touch('touchEnd', []);
+    await cdp.detach();
+    await poll(page);
+    expect((await api(page)).controls.pitch).toBe(0);
     await expectClean(page, watch);
   });
 });

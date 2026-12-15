@@ -1,13 +1,15 @@
 /**
  * "Go anywhere" in flight: the teleport dialog (T key, toolbar button) and its landmarks menu.
- * Flying to a landmark puts the aircraft about 3 km out, about 600 m above the ground, heading
- * straight for it, flying at a cruise-safe speed, and our 3D model of the landmark loads.
+ * Flying to a landmark puts the aircraft where its suggested view looks from (1.5-4 km out,
+ * 300-900 m above the ground, on its side; 3 km and 600 m without one), heading straight for it,
+ * flying at a cruise-safe speed, and our 3D model of the landmark loads.
  *
  * Default run: the offline globe (no network), three landmarks with models one after another.
  * @live (OPEN_SKIES_LIVE=1): the same for the Golden Gate Bridge over real terrain.
  */
 import { expect, test, type Page } from '@playwright/test';
 import { LANDMARKS, type Landmark } from '../../src/data/landmarks';
+import { approachAglM, approachDistanceM } from '../../src/lib/approach';
 import { geodesicInverse } from '../../src/lib/geo/geodesic';
 import { DAYTIME, waitUntilReady, watchPage, type Watch } from './helpers';
 
@@ -33,7 +35,10 @@ async function boot(page: Page, world: 'offline' | 'open'): Promise<Watch> {
 async function expectClean(page: Page, watch: Watch, world: 'offline' | 'open'): Promise<void> {
   expect(watch.problems.consoleErrors).toEqual([]);
   expect(watch.problems.pageErrors).toEqual([]);
-  expect(watch.problems.badResponses).toEqual([]);
+  // Building tile downloads for tiles the aircraft has left (the default start's tiles after the
+  // teleport) are cancelled on purpose (net::ERR_ABORTED), as in buildings.spec.ts and
+  // landmarks.spec.ts; nothing else may fail.
+  expect(watch.problems.badResponses.filter((line) => !line.startsWith('net::ERR_ABORTED https://tiles.openfreemap.org/'))).toEqual([]);
   expect(watch.forbiddenRequests).toEqual([]);
   expect(await page.evaluate(() => window.__openSkies?.errors ?? ['hook missing'])).toEqual([]);
   if (world === 'offline') {
@@ -69,11 +74,17 @@ async function expectArrival(page: Page, target: Landmark, modelTimeoutMs: numbe
     throw new Error('hook missing');
   }
   const toTarget = geodesicInverse(t.latDeg, t.lonDeg, target.latDeg, target.lonDeg);
-  expect(toTarget.distanceM, `${target.id}: distance`).toBeGreaterThan(2_900);
-  expect(toTarget.distanceM, `${target.id}: distance`).toBeLessThan(3_100);
+  const view = target.suggestedView;
+  const startM = approachDistanceM({ suggestedDistanceM: view?.distanceM });
+  const startAglM = approachAglM({ suggestedAglM: view?.aglM });
+  expect(toTarget.distanceM, `${target.id}: distance`).toBeGreaterThan(startM - 100);
+  expect(toTarget.distanceM, `${target.id}: distance`).toBeLessThan(startM + 100);
   expect(t.aglM, `${target.id}: height above ground`).not.toBeNull();
-  expect(t.aglM ?? 0, `${target.id}: height above ground`).toBeGreaterThan(540);
-  expect(t.aglM ?? 0, `${target.id}: height above ground`).toBeLessThan(700);
+  expect(t.aglM ?? 0, `${target.id}: height above ground`).toBeGreaterThan(startAglM - 60);
+  expect(t.aglM ?? 0, `${target.id}: height above ground`).toBeLessThan(startAglM + 100);
+  if (view !== undefined) {
+    expect(Math.abs(((toTarget.finalBearingDeg - view.headingDeg + 540) % 360) - 180), `${target.id}: arrives on the suggested heading`).toBeLessThan(2);
+  }
   const headingError = Math.abs(((t.headingDeg - toTarget.initialBearingDeg + 540) % 360) - 180);
   expect(headingError, `${target.id}: heading`).toBeLessThan(2);
   expect(t.onGround).toBe(false);

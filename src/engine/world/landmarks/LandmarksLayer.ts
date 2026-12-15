@@ -15,6 +15,11 @@
  * ground is the ellipsoid and the models stand on it; the GLBs are first-party files, so
  * they load in every mode, the fixture world included (nothing there is within range unless
  * a test injects a model through the e2e hook).
+ *
+ * Terrain overrides: where the elevation data is wrong at a landmark (the mounds the data holds
+ * where the Giza pyramids stand, land reclaimed after the data was made), the corrected surface
+ * (manifest `terrain` zones and src/data/landmarkTerrain.ts) is registered with the TerrainStore
+ * when the layer starts, so the drawn terrain, the collision and the model placement agree.
  */
 import {
   BoundingSphere,
@@ -27,8 +32,10 @@ import {
 } from 'cesium';
 import { LANDMARKS_BY_ID } from '@/data/landmarks';
 import { LANDMARK_MODELS } from '@/data/landmarkModels';
+import { LANDMARK_TERRAIN } from '@/data/landmarkTerrain';
 import type { WorldFocus, WorldLayer, WorldLayerContext } from '../layers';
 import { buildingExclusions, type ExclusionZone } from '../buildings/exclusions';
+import type { TerrainOverrideZone } from '../terrain/overrides';
 import { LandmarkCollisionSource, placedShapeSet } from './collisionSource';
 import { installLandmarksE2E, type LandmarkE2EStatus } from './e2e';
 import {
@@ -37,6 +44,7 @@ import {
   distanceFromAnchor,
   exclusionZones,
   groundSamplePoints,
+  modelPointToGeodetic,
   placeOnGround,
   type AnchorFrame,
   type GeoPoint,
@@ -88,6 +96,41 @@ function shadowMode(shadows: boolean): ShadowMode {
   return shadows ? ShadowMode.ENABLED : ShadowMode.DISABLED;
 }
 
+/**
+ * Every landmark terrain override, geodetic, in the order they apply: the models' own zones
+ * (manifest `terrain`, model frame, turned about each model's anchor and heading), then the
+ * corrections not tied to a model (src/data/landmarkTerrain.ts).
+ */
+export function landmarkTerrainOverrides(entries: readonly LandmarkModelEntry[]): TerrainOverrideZone[] {
+  const zones: TerrainOverrideZone[] = [];
+  for (const entry of entries) {
+    if (entry.terrain === undefined || entry.terrain.length === 0) {
+      continue;
+    }
+    const frame = anchorFrame(entry.anchor.latDeg * DEG, entry.anchor.lonDeg * DEG, 0, entry.headingDeg);
+    const toDeg = (point: readonly [number, number]) => {
+      const p = modelPointToGeodetic(frame, point);
+      return { latDeg: p.latRad / DEG, lonDeg: p.lonRad / DEG };
+    };
+    for (const zone of entry.terrain) {
+      const shape = zone.shape;
+      zones.push({
+        shape:
+          shape.kind === 'circle'
+            ? { kind: 'circle', centre: toDeg(shape.centre), radiusM: shape.radiusM }
+            : { kind: 'polygon', points: shape.points.map(toDeg) },
+        mode: zone.mode,
+        heightMslM: zone.heightMslM,
+        blendM: zone.blendM,
+      });
+    }
+  }
+  for (const correction of Object.values(LANDMARK_TERRAIN)) {
+    zones.push(...correction.zones);
+  }
+  return zones;
+}
+
 export class LandmarksLayer implements WorldLayer {
   readonly name = 'landmarks';
   private ctx: WorldLayerContext | null = null;
@@ -103,11 +146,12 @@ export class LandmarksLayer implements WorldLayer {
   private publishAt = 0;
   private dirty = true;
   private disposed = false;
-  private readonly scratchMatrix = new Matrix4();
   private readonly scratchColumns = new Array<number>(16);
 
   start(ctx: WorldLayerContext): void {
     this.ctx = ctx;
+    // Before the globe asks for its first tile: drawn tiles are not rebuilt when zones change.
+    this.updateTerrain();
     this.removeSource = ctx.ground.addSource(this.source);
     this.removeQuality = ctx.quality.onChange((settings) => {
       for (const t of this.tracked.values()) {
@@ -146,6 +190,7 @@ export class LandmarksLayer implements WorldLayer {
       this.destroyModel(t);
     }
     this.tracked.clear();
+    this.ctx?.terrain.setOverrides('landmarks', []);
     this.removeSource?.();
     this.removeExclusions?.();
     this.removeQuality?.();
@@ -387,7 +432,9 @@ export class LandmarksLayer implements WorldLayer {
     if (model === null || placement === null || t.modelState !== 'ready' || model.isDestroyed()) {
       return;
     }
-    model.modelMatrix = Matrix4.unpack(cesiumModelMatrix(placement.frame, this.scratchColumns), 0, this.scratchMatrix);
+    // A matrix of its own: Cesium keeps the assigned object by reference (Model.modelMatrix is a
+    // plain property), so a shared scratch matrix would move every landmark to the last one posed.
+    model.modelMatrix = Matrix4.unpack(cesiumModelMatrix(placement.frame, this.scratchColumns), 0, new Matrix4());
     for (const part of t.entry.placement.parts) {
       const node = model.getNode(part.node) as ModelNode | undefined;
       if (node === undefined) {
@@ -413,6 +460,19 @@ export class LandmarksLayer implements WorldLayer {
       viewer.scene.primitives.remove(model);
     } else {
       model.destroy();
+    }
+  }
+
+  /** Registers the terrain overrides of every landmark (manifest, injected, data) with the TerrainStore. */
+  private updateTerrain(): void {
+    const terrain = this.ctx?.terrain;
+    if (terrain === undefined) {
+      return;
+    }
+    try {
+      terrain.setOverrides('landmarks', landmarkTerrainOverrides(this.entries()));
+    } catch (error) {
+      console.error('The landmark terrain overrides are invalid and were not applied.', error);
     }
   }
 
@@ -513,12 +573,20 @@ export class LandmarksLayer implements WorldLayer {
     }
     this.removeInjected(entry.id);
     this.injected.set(entry.id, entry);
+    if (entry.terrain !== undefined && entry.terrain.length > 0) {
+      this.updateTerrain();
+    }
     this.scanAt = 0;
   }
 
   private removeInjected(id: string): void {
-    if (!this.injected.delete(id)) {
+    const entry = this.injected.get(id);
+    if (entry === undefined) {
       return;
+    }
+    this.injected.delete(id);
+    if (entry.terrain !== undefined && entry.terrain.length > 0) {
+      this.updateTerrain();
     }
     const t = this.tracked.get(id);
     if (t !== undefined) {

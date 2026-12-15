@@ -1,9 +1,11 @@
 'use client';
 
 import { useRef } from 'react';
+import { LandmarkThumbnail } from '@/components/landmarks/LandmarksMenu';
 import { useEngine } from '@/components/shell/EngineContext';
 import { GlobeIcon, LocateIcon, MapPinIcon } from '@/components/ui/icons';
 import { LANDMARK_REGIONS, LANDMARKS, type Landmark, type LandmarkKind, type LandmarkRegion } from '@/data/landmarks';
+import { placeFromLandmark } from '@/components/teleport/flyTo';
 import { describeApproach } from '@/lib/approach';
 import { useSettingsStore } from '@/state/settingsStore';
 import { HERE, updateMenuDraft, type FlightPlace, type FlightTarget, type MenuDraft } from '@/state/uiStore';
@@ -16,17 +18,9 @@ const KIND_LABEL: Record<LandmarkKind, string> = {
   mixed: 'Landmark in its setting',
 };
 
-/** The menu's place for a landmark (its suggested view heading, when it has one, sets the approach). */
+/** The menu's place for a landmark (its suggested view, when it has one, sets the approach): the same as the teleport dialog's. */
 export function landmarkPlace(landmark: Landmark): FlightPlace {
-  return {
-    kind: 'landmark',
-    id: landmark.id,
-    name: landmark.name,
-    detail: landmark.country,
-    latDeg: landmark.latDeg,
-    lonDeg: landmark.lonDeg,
-    suggestedHeadingDeg: landmark.suggestedView?.headingDeg,
-  };
+  return placeFromLandmark(landmark);
 }
 
 function regionId(region: LandmarkRegion): string {
@@ -54,7 +48,8 @@ export function LocationStep({ draft, started }: { draft: MenuDraft; started: bo
   const Search = MENU_SLOTS.LocationSearch;
   const selected = draft.target;
   const select = (target: FlightTarget) => updateMenuDraft({ target });
-  const approach = describeApproach(useSettingsStore((state) => state.units));
+  // The chosen place's own start distance and height (a landmark's suggested view), else the default.
+  const approach = describeApproach(useSettingsStore((state) => state.units), selected !== null && selected.kind !== 'here' ? selected : {});
 
   const jumpTo = (region: LandmarkRegion) => {
     listRef.current?.querySelector<HTMLElement>(`#${regionId(region)}`)?.scrollIntoView({
@@ -148,7 +143,9 @@ export function LocationStep({ draft, started }: { draft: MenuDraft; started: bo
                       title={landmark.description}
                       onClick={() => select(landmarkPlace(landmark))}
                     >
-                      <MapPinIcon className={styles.placeIcon} />
+                      <span className={styles.cardThumb} aria-hidden="true">
+                        <LandmarkThumbnail landmark={landmark} />
+                      </span>
                       <span className={styles.placeText}>
                         <span className={styles.placeName}>{landmark.name}</span>
                         <span className={styles.placeDetail}>

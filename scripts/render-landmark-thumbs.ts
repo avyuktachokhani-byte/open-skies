@@ -1,7 +1,8 @@
 /**
  * Renders the landmark thumbnails (public/thumbs/landmarks/<id>.jpg) in the running app: the
  * live open world (real terrain, satellite imagery, buildings) and our own landmark models,
- * with the camera pinned at a view of each landmark through the e2e hook. Writes the manifest
+ * with the camera pinned at a view of each landmark through the e2e hook (the landmark's
+ * suggestedView from src/data/landmarks.ts; rules by kind for one without). Writes the manifest
  * src/components/landmarks/thumbs.ts, which records for every picture whether our 3D model was
  * loaded and shown when it was taken or the picture shows only terrain and buildings.
  *
@@ -82,9 +83,11 @@ interface ViewGeometry {
   heightAbove: 'target' | 'eye';
   /** The point looked at, metres above the landmark's ground. */
   targetM: number;
+  /** From the landmark's suggestedView: the camera height is exactly `heightM` above the ground under it. */
+  exact?: boolean;
 }
 
-/** Views that the rules below do not frame well (looked at in the pictures). */
+/** For a landmark without a suggestedView: views that the rules below do not frame well (looked at in the pictures). */
 const VIEW_OVERRIDES: Readonly<Record<string, ViewGeometry>> = {
   // A long bridge: from the bay side, across the whole span.
   'golden-gate-bridge': { bearingDeg: 100, distanceM: 1_700, heightM: 250, heightAbove: 'target', targetM: 80 },
@@ -100,6 +103,18 @@ const VIEW_OVERRIDES: Readonly<Record<string, ViewGeometry>> = {
  * degrees vertical, about 80 across in a 16:9 picture), so the camera stands close.
  */
 function viewGeometry(landmark: Landmark): ViewGeometry {
+  // The landmark's own suggested view (src/data/landmarks.ts), chosen by looking at the place.
+  const view = landmark.suggestedView;
+  if (view !== undefined) {
+    return {
+      bearingDeg: (view.headingDeg + 180) % 360,
+      distanceM: view.distanceM,
+      heightM: view.aglM,
+      heightAbove: 'eye',
+      targetM: view.targetAglM,
+      exact: true,
+    };
+  }
   const override = VIEW_OVERRIDES[landmark.id];
   if (override !== undefined) {
     return override;
@@ -170,8 +185,11 @@ async function render(page: Page, landmark: Landmark, timeoutMs: number, verbose
 
   const groundM = await groundAt(page, landmark.latDeg, landmark.lonDeg, timeoutMs);
   const eyeGroundM = await groundAt(page, eye.latDeg, eye.lonDeg, timeoutMs);
-  const eyeHeightM =
-    geometry.heightAbove === 'target' ? Math.max(groundM + geometry.heightM, eyeGroundM + 80) : Math.max(eyeGroundM + geometry.heightM, groundM + 200);
+  const eyeHeightM = geometry.exact
+    ? eyeGroundM + geometry.heightM
+    : geometry.heightAbove === 'target'
+      ? Math.max(groundM + geometry.heightM, eyeGroundM + 80)
+      : Math.max(eyeGroundM + geometry.heightM, groundM + 200);
   const targetHeightM = groundM + geometry.targetM;
   const pitchDeg = (Math.atan2(targetHeightM - eyeHeightM, geometry.distanceM) * 180) / Math.PI;
   await page.evaluate((view) => window.__openSkies?.camera.pin(view), {

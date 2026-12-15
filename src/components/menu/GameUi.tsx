@@ -1,15 +1,16 @@
 'use client';
 
 import { useEffect, useLayoutEffect } from 'react';
+import { CreditsDialog } from '@/components/credits/CreditsDialog';
 import { ControlsHelp } from '@/components/settings/ControlsHelp';
 import { SettingsDialog } from '@/components/settings/SettingsDialog';
 import { useEngine } from '@/components/shell/EngineContext';
 import { Toolbar } from '@/components/toolbar/Toolbar';
 import { isTypingTarget } from '@/engine/input/keyboard';
 import { flightStore } from '@/state/flightStore';
-import { INITIAL_UI_STATE, openMainMenu, openOverlay, uiStore, useUiStore, type Overlay } from '@/state/uiStore';
+import { openOverlay, uiStore, useUiStore, type Overlay } from '@/state/uiStore';
 import { MainMenu } from './MainMenu';
-import { connectOverlaysToEngine, opensOnMainMenu } from './overlayEngine';
+import { mountGameUi } from './overlayEngine';
 import { PauseMenu } from './PauseMenu';
 
 /**
@@ -24,21 +25,16 @@ export function GameUi() {
   const overlays = useUiStore((state) => state.overlays);
 
   // Before the first paint, so neither the HUD nor the toolbar flashes up behind the menu.
+  // Mounting again for the same engine (development double mount) keeps the menus as they are;
+  // unmounting hands the engine back unpaused (overlayEngine.ts).
   useLayoutEffect(() => {
     if (engine === null) {
       return undefined;
     }
-    const disconnect = connectOverlaysToEngine(engine);
-    if (opensOnMainMenu(window.location.search)) {
+    return mountGameUi(engine, window.location.search, () => {
       const { aircraftId, handlingMode } = flightStore.getState();
-      openMainMenu('aircraft', { aircraftId, handlingMode });
-    } else {
-      uiStore.setState({ started: true });
-    }
-    return () => {
-      disconnect();
-      uiStore.setState(INITIAL_UI_STATE);
-    };
+      return { aircraftId, handlingMode };
+    });
   }, [engine]);
 
   // Escape in flight opens the pause menu (inside a menu or dialog, Escape closes it instead:
@@ -82,5 +78,7 @@ function OverlayView({ overlay, active }: { overlay: Overlay; active: boolean })
       return <SettingsDialog tab={overlay.tab} active={active} />;
     case 'controls-help':
       return <ControlsHelp active={active} />;
+    case 'credits':
+      return <CreditsDialog active={active} />;
   }
 }

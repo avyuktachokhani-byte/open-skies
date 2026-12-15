@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   APPROACH_AGL_M,
   APPROACH_DISTANCE_M,
+  LANDMARK_APPROACH_LIMITS,
   MIN_BEARING_DISTANCE_M,
   approachCourse,
   describeApproach,
@@ -118,5 +119,50 @@ describe('describeApproach', () => {
 
   it("uses the engine's respawn height, which the crash card quotes as the approach height", () => {
     expect(APPROACH_AGL_M).toBe(DEFAULT_SPAWN_AGL_M);
+  });
+});
+
+describe("a landmark's suggested view", () => {
+  it('sets the approach heading, distance and height', () => {
+    const approach = planApproach({ ...EIFFEL, suggestedHeadingDeg: 320, suggestedDistanceM: 2_200, suggestedAglM: 450 }, NEW_YORK);
+    expect(approach.basis).toBe('suggested-heading');
+    expect(approach.aglM).toBe(450);
+    const back = geodesicInverse(approach.latDeg, approach.lonDeg, EIFFEL.latDeg, EIFFEL.lonDeg);
+    expect(back.distanceM).toBeCloseTo(2_200, 2);
+    expect(headingError(back.finalBearingDeg, 320)).toBeLessThan(1e-6);
+    expect(headingError(approach.headingDeg, back.initialBearingDeg)).toBeLessThan(1e-6);
+  });
+
+  it('keeps the start within 1.5-4 km and 300-900 m above the ground', () => {
+    const near = planApproach({ ...EIFFEL, suggestedDistanceM: 400, suggestedAglM: 120 }, null);
+    expect(near.distanceM).toBeCloseTo(LANDMARK_APPROACH_LIMITS.minDistanceM, 2);
+    expect(near.aglM).toBe(LANDMARK_APPROACH_LIMITS.minAglM);
+    const far = planApproach({ ...EIFFEL, suggestedDistanceM: 12_000, suggestedAglM: 2_500 }, null);
+    expect(far.distanceM).toBeCloseTo(LANDMARK_APPROACH_LIMITS.maxDistanceM, 2);
+    expect(far.aglM).toBe(LANDMARK_APPROACH_LIMITS.maxAglM);
+    // Not finite: the default.
+    const odd = planApproach({ ...EIFFEL, suggestedDistanceM: Number.NaN, suggestedAglM: Number.POSITIVE_INFINITY }, null);
+    expect(odd.distanceM).toBeCloseTo(APPROACH_DISTANCE_M, 2);
+    expect(odd.aglM).toBe(APPROACH_AGL_M);
+  });
+
+  it('every landmark with a suggested view is approached within the limits, on its heading', () => {
+    for (const landmark of LANDMARKS) {
+      const view = landmark.suggestedView;
+      if (view === undefined) continue;
+      const target = { latDeg: landmark.latDeg, lonDeg: landmark.lonDeg, suggestedHeadingDeg: view.headingDeg, suggestedDistanceM: view.distanceM, suggestedAglM: view.aglM };
+      const approach = planApproach(target, NEW_YORK);
+      expect(approach.distanceM, landmark.id).toBeGreaterThanOrEqual(LANDMARK_APPROACH_LIMITS.minDistanceM - 0.01);
+      expect(approach.distanceM, landmark.id).toBeLessThanOrEqual(LANDMARK_APPROACH_LIMITS.maxDistanceM + 0.01);
+      expect(approach.aglM, landmark.id).toBeGreaterThanOrEqual(LANDMARK_APPROACH_LIMITS.minAglM);
+      expect(approach.aglM, landmark.id).toBeLessThanOrEqual(LANDMARK_APPROACH_LIMITS.maxAglM);
+      const back = geodesicInverse(approach.latDeg, approach.lonDeg, landmark.latDeg, landmark.lonDeg);
+      expect(headingError(back.finalBearingDeg, view.headingDeg), landmark.id).toBeLessThan(1e-6);
+    }
+  });
+
+  it('is described with its own numbers', () => {
+    expect(describeApproach('metric', { suggestedDistanceM: 2_200, suggestedAglM: 450 })).toEqual({ distance: '2.2\u00a0km', height: '450\u00a0m' });
+    expect(describeApproach('metric', {})).toEqual(describeApproach('metric'));
   });
 });

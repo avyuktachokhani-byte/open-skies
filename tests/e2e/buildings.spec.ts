@@ -10,8 +10,12 @@ import { geoidUndulation } from '../../src/lib/geo/geoid';
 import { DAYTIME, expectCreditsVisible, waitFrames, waitUntilReady, watchPage } from './helpers';
 
 const TILE_HOST = 'tiles.openfreemap.org';
-/** Empire State Building, centre of the tower. */
-const ESB = { latDeg: 40.748441, lonDeg: -73.985664 };
+/**
+ * Empire State Building, axis of the mooring mast and antenna (OpenStreetMap building parts). Our
+ * landmark model stands there and replaces the OSM parts of the lot; its antenna is a thin mast
+ * (radius 2 m at the 381 m roof, 0.6 m at the 443.2 m tip), so the point must be on the axis.
+ */
+const ESB = { latDeg: 40.7484198, lonDeg: -73.9856692 };
 const DEG_LAT_M = 111_320;
 
 test.describe('buildings outside the open world', () => {
@@ -124,7 +128,7 @@ test.describe('@live buildings', () => {
     // Tiles are built once each (plus the ones left behind at the start position), not loaded
     // and dropped over and over at the edge of the budget.
     expect(stats.built).toBeLessThan(stats.tiles * 3 + 10);
-    // Supertalls: Central Park Tower (472 m), One Vanderbilt, 432 Park, the ESB antenna.
+    // Supertalls: Central Park Tower (472 m), One Vanderbilt, 432 Park (the ESB is our landmark model, not OSM).
     expect(tallest.length).toBe(10);
     expect(tallest[0].roofM).toBeGreaterThan(400);
     expect(tallest[0].roofM).toBeLessThan(520);
@@ -153,14 +157,15 @@ test.describe('@live buildings', () => {
         `highest surface below 400 m ${esb.roof.toFixed(1)} m (${(esb.roof - esb.terrain).toFixed(0)} m above ground); ` +
         `street ${street.heightM.toFixed(1)} m at ${street.latDeg.toFixed(5)},${street.lonDeg.toFixed(5)}`,
     );
-    // OSM: main roof 320 m, the mast up to 390 m (the 381 m roof of the 102nd floor), antenna to 444 m.
+    // Our landmark model (the OSM parts of the lot are excluded under it): the 381 m roof of the
+    // mast (102nd floor) and, on the mast axis, the antenna to 443.2 m.
     expect(esb.roof - esb.terrain).toBeGreaterThan(360);
     expect(esb.roof - esb.terrain).toBeLessThan(410);
     expect(esb.top - esb.terrain).toBeGreaterThan(420);
     expect(esb.top - esb.terrain).toBeLessThan(460);
 
-    // A ray from the sky stops on the building, where heightAt says the top is.
-    expect(esb.ray?.source).toBe('buildings');
+    // A ray from the sky stops on the building (our landmark model), where heightAt says the top is.
+    expect(esb.ray?.source).toBe('landmarks');
     expect(esb.ray?.heightM ?? Number.NaN).toBeCloseTo(esb.top, 0);
     // Height above ground at 600 m: over the roof it is the roof that counts, over the street the street.
     const aglRoof = 600 - esb.top;
@@ -172,8 +177,20 @@ test.describe('@live buildings', () => {
     );
     expect(streetRay?.source).toBe('terrain');
 
-    // An exclusion zone (what the landmarks layer uses) removes the building from view and collision.
-    await page.evaluate(({ latDeg, lonDeg }) => window.__openSkies?.buildings?.setExclusions([{ latDeg, lonDeg, radiusM: 60 }]), ESB);
+    // An exclusion zone (what the landmarks layer uses) removes an OSM building from view and
+    // collision: the tallest one here (the ESB's OSM parts are excluded already, under our model).
+    const tower = { latDeg: tallest[0].latDeg, lonDeg: tallest[0].lonDeg };
+    const tower0 = await page.evaluate(({ latDeg, lonDeg }) => {
+      const hook = window.__openSkies;
+      return {
+        top: hook?.ground.sampleHeight(latDeg, lonDeg) ?? null,
+        ray: hook?.ground.raycast(latDeg, lonDeg, 1_500, 0, -90, 3_000) ?? null,
+        zones: hook?.buildings?.stats.zones ?? null,
+      };
+    }, tower);
+    expect(tower0.ray?.source).toBe('buildings');
+    expect(tower0.ray?.heightM ?? Number.NaN).toBeCloseTo(tallest[0].roofM, 0);
+    await page.evaluate(({ latDeg, lonDeg }) => window.__openSkies?.buildings?.setExclusions([{ latDeg, lonDeg, radiusM: 60 }]), tower);
     await waitForBuildings(page);
     const excluded = await page.evaluate(({ latDeg, lonDeg }) => {
       const hook = window.__openSkies;
@@ -183,14 +200,15 @@ test.describe('@live buildings', () => {
         ray: hook?.ground.raycast(latDeg, lonDeg, 1_500, 0, -90, 3_000)?.source ?? null,
         zones: hook?.buildings?.stats.zones ?? null,
       };
-    }, ESB);
-    expect(excluded.zones).toBe(1);
+    }, tower);
+    // One more than the landmarks layer's own zones.
+    expect(excluded.zones).toBe((tower0.zones ?? Number.NaN) + 1);
     expect(excluded.surface).toBe(excluded.terrain);
     expect(excluded.ray).toBe('terrain');
     await page.evaluate(() => window.__openSkies?.buildings?.setExclusions([]));
     await waitForBuildings(page);
-    expect(await page.evaluate(({ latDeg, lonDeg }) => window.__openSkies?.ground.sampleHeight(latDeg, lonDeg), ESB)).toBeCloseTo(
-      esb.top,
+    expect(await page.evaluate(({ latDeg, lonDeg }) => window.__openSkies?.ground.sampleHeight(latDeg, lonDeg), tower)).toBeCloseTo(
+      tower0.top ?? Number.NaN,
       3,
     );
 

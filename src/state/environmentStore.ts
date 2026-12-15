@@ -7,21 +7,26 @@
 import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
 import type { WeatherPresetId } from '@/engine/world/weather/presets';
+import type { ZoneKind } from '@/engine/world/sky/timeZone';
 
 export interface EnvironmentState {
   /** True: the world shows the real current instant. False: the time the player chose. */
   realTime: boolean;
   /** The world clock, Unix ms (UTC). Updated about twice a second. */
   timeMs: number;
-  /** Local (mean solar) calendar date at the aircraft, 'YYYY-MM-DD'. */
+  /** Local (civil) calendar date at the aircraft, 'YYYY-MM-DD'. */
   localDate: string;
   /** Local time of day at the aircraft, minutes after midnight (0..1439). */
   localMinutes: number;
-  /** Offset of that local time from UTC, minutes. */
+  /** Offset of that local time from UTC, minutes (daylight saving time included). */
   utcOffsetMinutes: number;
+  /** The IANA time zone the aircraft is in ('Europe/Paris'; 'Etc/GMT+2' at sea), null for solar time. */
+  timeZone: string | null;
+  /** civil: the zone of the land below; nautical: open sea; solar: mean solar time (fallback). */
+  timeZoneKind: ZoneKind;
   /**
-   * How local time is told, for the panel: "Solar time at 2.3° E" (mean solar time from the
-   * aircraft's longitude; the game has no time-zone data).
+   * How local time is told, for the panel: "Europe/Paris, UTC+1", "nautical zone, UTC−2", or
+   * "solar time at 2.3° E, UTC+0:09" (src/engine/world/sky/timeZone.ts).
    */
   timeBasisLabel: string;
   /** Sun above the aircraft's horizon, degrees (refraction included). */
@@ -47,6 +52,8 @@ export const INITIAL_ENVIRONMENT_STATE: EnvironmentState = {
   localDate: '1970-01-01',
   localMinutes: 0,
   utcOffsetMinutes: 0,
+  timeZone: null,
+  timeZoneKind: 'solar',
   timeBasisLabel: '',
   sunElevationDeg: 0,
   sunriseMinutes: null,

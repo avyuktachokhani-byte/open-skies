@@ -53,6 +53,22 @@ export type LandmarkExclusion =
   | { kind: 'circle'; centre: ShapeVec2; radiusM: number }
   | { kind: 'polygon'; points: readonly ShapeVec2[] };
 
+/**
+ * A place where the elevation data is wrong for the model and is replaced (src/engine/world/
+ * terrain/overrides.ts), in the model frame: the outline (x, z metres, as for exclusions), the
+ * height of the surface inside it in metres above mean sea level, and how it is made:
+ *   'flatten'  exactly that height inside (a mound in the data under a building removed);
+ *   'raise'    land below that height is raised to it (land the data is missing).
+ * It fades out over `blendM` metres outside the outline. The landmarks layer registers the
+ * zones with the TerrainStore, so the drawn terrain and the collision heights both change.
+ */
+export interface LandmarkTerrainZone {
+  shape: LandmarkExclusion;
+  mode: 'flatten' | 'raise';
+  heightMslM: number;
+  blendM: number;
+}
+
 export interface LandmarkModelEntry {
   /** Same id as in src/data/landmarks.ts. */
   id: string;
@@ -70,6 +86,8 @@ export interface LandmarkModelEntry {
   boundsMax: ShapeVec3;
   collision: readonly CollisionShape[];
   exclusion: readonly LandmarkExclusion[];
+  /** Terrain overrides under and around the model (optional; most models need none). */
+  terrain?: readonly LandmarkTerrainZone[];
   triangles: number;
   bytes: number;
   /** Nodes in the glTF scene. */

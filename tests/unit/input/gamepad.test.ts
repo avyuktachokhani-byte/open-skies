@@ -237,6 +237,38 @@ describe('GamepadInput', () => {
     expect(r.presses).toEqual(['pause']);
   });
 
+  it('Invert pitch flips the stick (and what the settings meter shows) but not the trim buttons', () => {
+    const r = rig();
+    r.slots[0] = makePad(0);
+    r.slots[0].axes[1] = 1; // pulled back
+    setButton(r.slots[0], STANDARD_BUTTONS.rightBumper, 1); // trim nose up
+    r.tick();
+    expect(r.lastWrite().pitch).toBeCloseTo(1, 12);
+    expect(r.lastWrite().trim).toBe(1);
+    expect(r.input.appliedPitch).toBeCloseTo(1, 12);
+
+    r.input.setInvertPitch(true);
+    expect(r.input.pitchInverted).toBe(true);
+    r.tick();
+    expect(r.lastWrite().pitch).toBeCloseTo(-1, 12);
+    expect(r.lastWrite().trim).toBe(1);
+    expect(r.input.appliedPitch).toBeCloseTo(-1, 12);
+    // The raw reading is unchanged.
+    expect(r.input.current.pitch).toBeCloseTo(1, 12);
+
+    // At rest it stays a plain 0, not -0.
+    r.slots[0].axes[1] = 0;
+    setButton(r.slots[0], STANDARD_BUTTONS.rightBumper, 0);
+    r.tick();
+    expect(Object.is(r.input.appliedPitch, -0)).toBe(false);
+    expect(r.lastWrite().pitch).toBe(0);
+
+    r.input.setInvertPitch(false);
+    r.slots[0].axes[1] = -1; // pushed forward
+    r.tick();
+    expect(r.lastWrite().pitch).toBeCloseTo(-1, 12);
+  });
+
   it('listens for connect and disconnect, and lets go when detached', () => {
     const r = rig();
     const listeners = new Map<string, () => void>();

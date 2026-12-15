@@ -78,6 +78,23 @@ describe('TouchInput', () => {
     expect(touch.state.stickHeld).toBe(false);
   });
 
+  it('Invert pitch flips the stick on its way to the aircraft; the state keeps the finger position', () => {
+    const { writes, mixer } = recorder();
+    const touch = new TouchInput(mixer);
+    touch.setStick(0.6, -0.3);
+    touch.setInvertPitch(true);
+    touch.step(1 / 120);
+    mixer.apply();
+    expect(writes.at(-1)).toMatchObject({ pitch: -0.6, roll: -0.3 });
+    expect(touch.state).toMatchObject({ pitch: 0.6, roll: -0.3 });
+    expect(touch.pitchInverted).toBe(true);
+    touch.setInvertPitch(false);
+    touch.step(1 / 120);
+    mixer.apply();
+    expect(writes.at(-1)).toMatchObject({ pitch: 0.6, roll: -0.3 });
+    expect(touch.pitchInverted).toBe(false);
+  });
+
   it('clamps the stick and treats NaN as centred', () => {
     const touch = new TouchInput(recorder().mixer);
     touch.setStick(3, Number.NaN);

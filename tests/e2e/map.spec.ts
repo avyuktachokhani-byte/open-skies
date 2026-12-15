@@ -5,7 +5,9 @@
  * uses), pans and zooms, and a tapped landmark asks "Fly there?" and then flies there.
  */
 import { expect, test, type Page } from '@playwright/test';
+import { LANDMARK_MODELS } from '../../src/data/landmarkModels';
 import { LANDMARKS } from '../../src/data/landmarks';
+import { approachAglM, approachDistanceM } from '../../src/lib/approach';
 import { geodesicInverse } from '../../src/lib/geo/geodesic';
 import { DAYTIME, waitUntilReady, watchPage, type Watch } from './helpers';
 
@@ -152,10 +154,15 @@ test.describe('maps', () => {
     await page.waitForFunction(() => window.__openSkies?.state.spawn === 'ready', undefined, { timeout: 120_000 });
     const t = await page.evaluate(() => window.__openSkies?.telemetry);
     const toTarget = geodesicInverse(t?.latDeg ?? 0, t?.lonDeg ?? 0, EIFFEL.latDeg, EIFFEL.lonDeg);
-    expect(toTarget.distanceM).toBeGreaterThan(2_900);
-    expect(toTarget.distanceM).toBeLessThan(3_100);
-    expect(t?.aglM ?? 0).toBeGreaterThan(540);
-    expect(t?.aglM ?? 0).toBeLessThan(700);
+    // The landmark's suggested view sets the start (3 km and 600 m without one).
+    const startM = approachDistanceM({ suggestedDistanceM: EIFFEL.suggestedView?.distanceM });
+    const startAglM = approachAglM({ suggestedAglM: EIFFEL.suggestedView?.aglM });
+    expect(toTarget.distanceM).toBeGreaterThan(startM - 100);
+    expect(toTarget.distanceM).toBeLessThan(startM + 100);
+    expect(t?.aglM ?? 0).toBeGreaterThan(startAglM - 60);
+    // The spawn stands that high above the highest surface of its run-in area (spawnArea.ts),
+    // which 1.5 km out reaches the tower once its model is loaded, as it is here (we start near Paris).
+    expect(t?.aglM ?? 0).toBeLessThan(startAglM + LANDMARK_MODELS['eiffel-tower'].boundsMax[1] + 100);
     expect(Math.abs((((t?.headingDeg ?? 0) - toTarget.initialBearingDeg + 540) % 360) - 180)).toBeLessThan(2);
     expect((await page.evaluate(() => window.__openSkies?.state))?.mapOpen).toBe(false);
     await expectClean(page, watch);

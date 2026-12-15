@@ -1,11 +1,14 @@
 /**
  * The main menu and the pause menu, in the offline world (no network). The app opens on the
  * main menu (`menu=1` asks for it in an e2e run); choosing an aircraft and a landmark and
- * pressing Fly puts the aircraft 3 km out, 600 m above the ground, heading for the landmark.
+ * pressing Fly puts the aircraft 3 km out, 600 m above the ground, heading for the landmark (a
+ * landmark with a suggested view: its distance and height, src/lib/approach.ts).
  * Every test ends with zero console errors and zero page errors.
  */
 import { expect, test, type Page } from '@playwright/test';
 import { LANDMARKS } from '../../src/data/landmarks';
+import { LANDMARK_MODEL_IDS } from '../../src/data/landmarkModels';
+import { approachAglM, approachDistanceM } from '../../src/lib/approach';
 import { geodesicInverse } from '../../src/lib/geo/geodesic';
 import { DAYTIME, waitUntilReady, watchPage, type Watch } from './helpers';
 
@@ -61,7 +64,7 @@ async function waitForFlying(page: Page, aircraft: string): Promise<void> {
 }
 
 test.describe('main menu', () => {
-  test('opens on the menu, holds the aircraft, and Fly puts it 3 km out, 600 m up, heading for the landmark', async ({
+  test('opens on the menu, holds the aircraft, and Fly puts it on the landmark’s approach, heading for the landmark', async ({
     page,
   }) => {
     expect(EIFFEL).toBeDefined();
@@ -77,6 +80,17 @@ test.describe('main menu', () => {
     await expect.poll(() => paused(page)).toBe(true);
     // Only advance() moves the aircraft from here on, so its position can be measured exactly.
     await page.evaluate(() => window.__openSkies?.setRealtime(false));
+
+    // About & credits: every landmark model with its sources; Escape returns to the menu.
+    await page.getByTestId('menu-credits').click();
+    const credits = page.getByTestId('about-credits');
+    await expect(credits).toBeVisible();
+    await expect(credits.getByTestId('about-landmark-model')).toHaveCount(LANDMARK_MODEL_IDS.length);
+    await expect(credits.locator('[data-landmark="eiffel-tower"] a[href^="https://"]').first()).toBeAttached();
+    await expect(credits.getByTestId('about-software-item').filter({ hasText: 'CesiumJS' })).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(credits).toBeHidden();
+    await expect(menu).toBeVisible();
 
     // 1. Aircraft: a picture of our model, the real figures and their sources.
     await page.getByTestId('aircraft-option-a320neo').click();
@@ -95,6 +109,10 @@ test.describe('main menu', () => {
     await expect(menu).toHaveAttribute('data-step', 'location');
     await expect(page.getByTestId('menu-next')).toBeDisabled();
     await expect(page.getByTestId('location-here')).toHaveCount(0);
+    // Each landmark card shows its picture.
+    const eiffelThumb = page.getByTestId('landmark-option-eiffel-tower').getByTestId('landmark-thumb');
+    await expect(eiffelThumb).toHaveJSProperty('complete', true);
+    expect(await eiffelThumb.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(50);
     await page.getByTestId('landmark-option-eiffel-tower').click();
     await expect(page.getByTestId('location-chosen')).toContainText('Eiffel Tower');
     await expect(page.getByTestId('menu-summary')).toContainText('Airbus A320neo');
@@ -114,11 +132,19 @@ test.describe('main menu', () => {
     expect(state).toMatchObject({ aircraft: 'a320neo', handlingMode: 'realistic', paused: false, view: 'external' });
     const t = await telemetry(page);
     const toTarget = geodesicInverse(t.latDeg, t.lonDeg, EIFFEL.latDeg, EIFFEL.lonDeg);
-    expect(toTarget.distanceM).toBeGreaterThan(2_950);
-    expect(toTarget.distanceM).toBeLessThan(3_050);
+    // The landmark's suggested view sets the start (3 km and 600 m without one).
+    const view = EIFFEL.suggestedView;
+    const startM = approachDistanceM({ suggestedDistanceM: view?.distanceM });
+    const startAglM = approachAglM({ suggestedAglM: view?.aglM });
+    expect(toTarget.distanceM).toBeGreaterThan(startM - 50);
+    expect(toTarget.distanceM).toBeLessThan(startM + 50);
     expect(t.aglM).not.toBeNull();
-    expect(t.aglM ?? 0).toBeGreaterThan(560);
-    expect(t.aglM ?? 0).toBeLessThan(700);
+    expect(t.aglM ?? 0).toBeGreaterThan(startAglM - 40);
+    expect(t.aglM ?? 0).toBeLessThan(startAglM + 100);
+    if (view !== undefined) {
+      // Arriving on the suggested heading.
+      expect(Math.abs(((toTarget.finalBearingDeg - view.headingDeg + 540) % 360) - 180)).toBeLessThan(2);
+    }
     const headingError = Math.abs(((t.headingDeg - toTarget.initialBearingDeg + 540) % 360) - 180);
     expect(headingError).toBeLessThan(2);
     // Flying: a few simulated seconds later it is closer, still on course, at a safe speed.
@@ -135,7 +161,7 @@ test.describe('main menu', () => {
     await expectClean(page, watch);
   });
 
-  test('pause menu: Escape and the toolbar open it, Resume closes it, and it leads back to the main menu', async ({ page }) => {
+  test('pause menu: Escape and the toolbar open it, Resume closes it, and it leads back to the main menu', async ({ page }, info) => {
     const watch = await boot(page, 'e2e=1&world=offline');
     // Without menu=1 an e2e run flies at once.
     await expect(page.getByTestId('main-menu')).toBeHidden();
@@ -147,6 +173,9 @@ test.describe('main menu', () => {
     await expect(pause).toBeVisible();
     await expect(page.getByTestId('pause-resume')).toBeFocused();
     await expect.poll(() => paused(page)).toBe(true);
+    // Key hints only where there is a keyboard: the phone project is a touch-only device.
+    const touchOnly = info.project.use.hasTouch === true;
+    await expect(page.getByTestId('pause-key-hint')).toHaveCount(touchOnly ? 0 : 1);
     // The flight keys do nothing while a menu is open.
     await page.keyboard.press('KeyC');
     expect((await flightState(page)).view).toBe('external');
@@ -168,6 +197,13 @@ test.describe('main menu', () => {
     // On a phone, with more than four toolbar buttons, Settings sits in the "More" list.
     if ((await page.getByTestId('toolbar-settings').count()) === 0) {
       await page.getByTestId('toolbar-more').click();
+      // The "More" list names each item's key, but not on a touch-only device.
+      const shortcuts = page.getByTestId('toolbar-more-menu').getByTestId('toolbar-shortcut');
+      if (touchOnly) {
+        await expect(shortcuts).toHaveCount(0);
+      } else {
+        expect(await shortcuts.count()).toBeGreaterThan(0);
+      }
     }
     await page.getByTestId('toolbar-settings').click();
     const settings = page.getByTestId('settings-dialog');
@@ -192,6 +228,33 @@ test.describe('main menu', () => {
     // Closing it goes back to the pause menu underneath.
     await page.getByTestId('menu-close').click();
     await expect(menu).toBeHidden();
+    await expect(pause).toBeVisible();
+    await page.getByTestId('pause-resume').click();
+    await expect(pause).toBeHidden();
+    await expect.poll(() => paused(page)).toBe(false);
+
+    // Main menu: the menu from its first step, over the held flight; closing it goes back to the
+    // pause menu, and the flight keys stay off throughout.
+    await page.getByTestId('toolbar-menu').click();
+    await page.getByTestId('pause-main-menu').click();
+    await expect(menu).toBeVisible();
+    await expect(menu).toHaveAttribute('data-step', 'aircraft');
+    await expect(pause).toBeHidden();
+    expect(await paused(page)).toBe(true);
+    await page.keyboard.press('KeyC');
+    expect((await flightState(page)).view).toBe('external');
+    await page.getByTestId('menu-close').click();
+    await expect(menu).toBeHidden();
+    await expect(pause).toBeVisible();
+    expect(await paused(page)).toBe(true);
+
+    // About & credits from the pause menu; Escape goes back to it.
+    await page.getByTestId('pause-credits').click();
+    const credits = page.getByTestId('about-credits');
+    await expect(credits).toBeVisible();
+    await expect(credits.getByTestId('about-world')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(credits).toBeHidden();
     await expect(pause).toBeVisible();
     await page.getByTestId('pause-resume').click();
     await expect(pause).toBeHidden();

@@ -10,3 +10,4 @@ export { Slider, type SliderProps } from './Slider';
 export { Tabs, tabPanelProps, type TabItem, type TabsProps } from './Tabs';
 export { Toggle, type ToggleProps } from './Toggle';
 export { focusableIn, useModal, type ModalHandlers, type ModalOptions } from './useModal';
+export { keyboardHintsWanted, useKeyboardHints } from './useKeyboardHints';

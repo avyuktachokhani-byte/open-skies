@@ -2,8 +2,8 @@
 
 import { useRef } from 'react';
 import { useKeyLabel } from '@/components/settings/useKeyLabel';
-import { Button, Dialog } from '@/components/ui';
-import { HelpIcon, HomeIcon, MapPinIcon, PlaneIcon, PlayIcon, SettingsIcon } from '@/components/ui/icons';
+import { Button, Dialog, useKeyboardHints } from '@/components/ui';
+import { HelpIcon, HomeIcon, InfoIcon, MapPinIcon, PlaneIcon, PlayIcon, SettingsIcon } from '@/components/ui/icons';
 import { flightStore } from '@/state/flightStore';
 import { closeAllOverlays, openMainMenu, openOverlay, type MenuStep } from '@/state/uiStore';
 import styles from './menu.module.css';
@@ -17,6 +17,7 @@ function openMenu(step: MenuStep, keepPosition: boolean): void {
 export function PauseMenu({ active }: { active: boolean }) {
   const resumeRef = useRef<HTMLButtonElement>(null);
   const pauseKey = useKeyLabel('pause');
+  const keyHints = useKeyboardHints();
   const resume = () => closeAllOverlays(true);
 
   return (
@@ -66,10 +67,17 @@ export function PauseMenu({ active }: { active: boolean }) {
             Main menu
           </Button>
         </li>
+        <li>
+          <Button block alignStart icon={<InfoIcon />} data-testid="pause-credits" onClick={() => openOverlay({ kind: 'credits' })}>
+            About &amp; credits
+          </Button>
+        </li>
       </ul>
-      <p className={styles.pauseHint}>
-        Esc resumes{pauseKey !== undefined ? ` · ${pauseKey} pauses without this menu` : ''}
-      </p>
+      {keyHints ? (
+        <p className={styles.pauseHint} data-testid="pause-key-hint">
+          Esc resumes{pauseKey !== undefined ? ` · ${pauseKey} pauses without this menu` : ''}
+        </p>
+      ) : null}
     </Dialog>
   );
 }

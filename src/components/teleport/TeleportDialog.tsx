@@ -5,9 +5,9 @@ import { LandmarksMenu } from '@/components/landmarks/LandmarksMenu';
 import { LandmarkIcon, SearchIcon } from '@/components/search/icons';
 import { SearchBox } from '@/components/search/SearchBox';
 import { useEngine } from '@/components/shell/EngineContext';
-import { Dialog, Tabs, tabPanelProps } from '@/components/ui';
+import { Dialog, Tabs, tabPanelProps, useKeyboardHints } from '@/components/ui';
 import type { Engine } from '@/engine/Engine';
-import { describeApproach } from '@/lib/approach';
+import { LANDMARK_APPROACH_LIMITS, describeApproach } from '@/lib/approach';
 import { flightStore } from '@/state/flightStore';
 import { useSettingsStore } from '@/state/settingsStore';
 import type { FlightPlace } from '@/state/uiStore';
@@ -56,14 +56,19 @@ function useHoldFlight(engine: Engine | null): { release: () => void } {
 
 /**
  * "Go anywhere" in flight (T key, toolbar): search for a place, address or coordinates, or pick
- * one of the 50 landmarks. Choosing puts the aircraft 3 km out, 600 m above the ground, pointed
+ * one of the 50 landmarks. Choosing puts the aircraft 3 km out, 600 m above the ground (a landmark:
+ * as its suggested view looks at it, 1.5-4 km out, 300-900 m up), pointed
  * at it, at a cruise-safe speed.
  */
 export function TeleportDialog() {
   const engine = useEngine();
+  const keyHints = useKeyboardHints();
   const [tab, setTab] = useState<TeleportTab>('search');
   const units = useSettingsStore((state) => state.units);
   const approach = describeApproach(units);
+  // Landmarks are approached as their suggested views look at them (src/lib/approach.ts).
+  const near = describeApproach(units, { suggestedDistanceM: LANDMARK_APPROACH_LIMITS.minDistanceM, suggestedAglM: LANDMARK_APPROACH_LIMITS.minAglM });
+  const far = describeApproach(units, { suggestedDistanceM: LANDMARK_APPROACH_LIMITS.maxDistanceM, suggestedAglM: LANDMARK_APPROACH_LIMITS.maxAglM });
   const hold = useHoldFlight(engine);
 
   const close = () => flightStore.setState({ teleportOpen: false });
@@ -79,13 +84,15 @@ export function TeleportDialog() {
     <Dialog
       title="Go anywhere"
       onClose={close}
-      closeLabel="Close (Esc)"
+      closeLabel={keyHints ? 'Close (Esc)' : 'Close'}
       size="large"
       testId="teleport-dialog"
       headerExtra={<Tabs label="How to choose" tabs={TABS} selected={tab} onSelect={setTab} idPrefix="teleport" />}
     >
       <p className={styles.hint}>
-        You arrive {approach.distance} out, {approach.height} above the ground, heading straight for it.
+        {tab === 'search'
+          ? `You arrive ${approach.distance} out, ${approach.height} above the ground, heading straight for it.`
+          : `You arrive on the side that shows the landmark best, ${near.distance} to ${far.distance} out and ${near.height} to ${far.height} above the ground, heading straight for it.`}
       </p>
       {tab === 'search' ? (
         <div {...tabPanelProps('teleport', 'search')} className={styles.panel} data-testid="teleport-search">

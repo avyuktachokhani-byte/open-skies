@@ -14,10 +14,17 @@
  * terrain: the model is loaded and shown, it stands on the terrain the test reads itself at the
  * placement samples, a downward ray hits it at its modelled height, and a screenshot and the
  * measured numbers (<id>.png, <id>.txt) are kept in the test output directory.
+ *
+ * @live walk: every model in the manifest, one after another in one session (the aircraft is
+ * placed near each in turn): placed on the terrain, shown, a downward ray onto its highest
+ * point hits the landmark there, and nothing logs an error.
  */
 import { writeFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
-import { LANDMARK_MODELS } from '../../src/data/landmarkModels';
+import { LANDMARK_MODEL_IDS, LANDMARK_MODELS } from '../../src/data/landmarkModels';
+import { LANDMARKS_BY_ID } from '../../src/data/landmarks';
+import { anchorFrame, modelPointToGeodetic } from '../../src/engine/world/landmarks/placement';
+import { ShapeSet } from '../../src/engine/world/landmarks/shapes';
 import { FIXTURE, fixturePointDeg } from '../../src/engine/world/fixture';
 import type { LandmarkModelEntry } from '../../src/engine/world/landmarks/types';
 import { DAYTIME, measureImage, waitFrames, waitUntilReady, watchPage, type Watch } from './helpers';
@@ -409,4 +416,125 @@ test.describe('@live landmarks at their real places', () => {
       await expectClean(page, watch);
     });
   }
+});
+
+/**
+ * The highest point of each group of a model's collision shapes, found on a grid over the
+ * group's extent: the main shapes (key '') and those of each separately placed part (key: the
+ * part's node), which the layer lifts by that part's offset at run time. Model-frame (x, z)
+ * and the height there above the model origin, before any part offset.
+ */
+function highestPoints(entry: LandmarkModelEntry): Map<string, { x: number; z: number; heightM: number }> {
+  const groups = new Map<string, typeof entry.collision[number][]>();
+  for (const shape of entry.collision) {
+    const key = shape.part ?? '';
+    groups.set(key, [...(groups.get(key) ?? []), shape]);
+  }
+  const tops = new Map<string, { x: number; z: number; heightM: number }>();
+  for (const [key, shapes] of groups) {
+    const set = new ShapeSet(shapes);
+    const x0 = Math.min(...set.shapes.map((sh) => sh.minX));
+    const x1 = Math.max(...set.shapes.map((sh) => sh.maxX));
+    const z0 = Math.min(...set.shapes.map((sh) => sh.minZ));
+    const z1 = Math.max(...set.shapes.map((sh) => sh.maxZ));
+    const samples: { x: number; z: number; heightM: number }[] = [];
+    const steps = 200;
+    for (let i = 0; i <= steps; i += 1) {
+      for (let j = 0; j <= steps; j += 1) {
+        const x = x0 + ((x1 - x0) * i) / steps;
+        const z = z0 + ((z1 - z0) * j) / steps;
+        const h = set.heightAt(x, z);
+        if (h !== undefined) {
+          samples.push({ x, z, heightM: h });
+        }
+      }
+    }
+    if (samples.length === 0) {
+      continue;
+    }
+    // The middle of the top (not an edge of it, where a thin board or a needle is easily missed):
+    // of the samples within 0.3 m of the highest, the one nearest their centroid.
+    const highest = Math.max(...samples.map((p) => p.heightM));
+    const plateau = samples.filter((p) => p.heightM >= highest - 0.3);
+    const cx = plateau.reduce((sum, p) => sum + p.x, 0) / plateau.length;
+    const cz = plateau.reduce((sum, p) => sum + p.z, 0) / plateau.length;
+    tops.set(key, plateau.reduce((a, b) => (Math.hypot(a.x - cx, a.z - cz) <= Math.hypot(b.x - cx, b.z - cz) ? a : b)));
+  }
+  return tops;
+}
+
+test.describe('@live every landmark model', () => {
+  test('walk: each model is placed, shown and solid at its top, with no errors', async ({ page }, info) => {
+    test.skip(info.project.name !== 'desktop', 'Run once.');
+    test.setTimeout(120_000 + 240_000 * LANDMARK_MODEL_IDS.length);
+    const watch = watchPage(page);
+    await page.goto('/?e2e=1&world=open');
+    await waitUntilReady(page);
+    expect(await page.evaluate(() => window.__openSkies?.worldMode)).toBe('open');
+    await page.evaluate((iso) => window.__openSkies?.setTime(iso), DAYTIME);
+    const lines: string[] = [];
+    const failures: string[] = [];
+    for (const id of LANDMARK_MODEL_IDS) {
+      const entry = LANDMARK_MODELS[id];
+      const tops = highestPoints(entry);
+      expect(tops.size, `${id}: has collision`).toBeGreaterThan(0);
+      // Wait where the landmark's suggested view looks from (or south-east of it), 2 km out.
+      const view = LANDMARKS_BY_ID.get(id)?.suggestedView;
+      const bearing = view === undefined ? 135 : (view.headingDeg + 180) % 360;
+      const at = offsetDeg(entry.anchor.latDeg, entry.anchor.lonDeg, bearing, Math.max(2_000, entry.boundingRadiusM + 600));
+      await page.evaluate(() => window.__openSkies?.setRealtime(true));
+      await spawn(page, at.latDeg, at.lonDeg, (bearing + 180) % 360, 500);
+      await page.evaluate(() => window.__openSkies?.setRealtime(false));
+      await waitShown(page, id, 180_000);
+      // Placed on the finest terrain, re-placement (every 2 s) done.
+      await page.waitForFunction(
+        (wanted) => (window.__openSkies?.landmarks?.status.find((s) => s.id === wanted)?.terrainLevel ?? 0) >= 14,
+        id,
+        { timeout: 120_000 },
+      );
+      await page.waitForTimeout(3_000);
+      const status = await landmarkStatus(page, id);
+      const groundM = status?.groundM ?? Number.NaN;
+      // The highest of the main shapes and the parts, each part lifted by its run-time offset.
+      let top = { x: 0, z: 0, heightM: Number.NEGATIVE_INFINITY, part: '' };
+      for (const [part, t] of tops) {
+        const heightM = t.heightM + (part === '' ? 0 : (status?.partOffsets[part] ?? Number.NaN));
+        if (heightM > top.heightM) {
+          top = { ...t, heightM, part };
+        }
+      }
+      // Exactly where the layer puts that model point (a flat local plane is metres off 4 km out).
+      const geo = modelPointToGeodetic(anchorFrame((entry.anchor.latDeg * Math.PI) / 180, (entry.anchor.lonDeg * Math.PI) / 180, 0, entry.headingDeg), [top.x, top.z]);
+      const point = { latDeg: (geo.latRad * 180) / Math.PI, lonDeg: (geo.lonRad * 180) / Math.PI };
+      // Heights in the model frame: above the model origin, which is baseY below the ground.
+      const originM = groundM - entry.placement.baseY;
+      const terrainM = await page.evaluate(({ lat, lon }) => window.__openSkies?.terrain.heightAt(lat, lon) ?? null, {
+        lat: point.latDeg,
+        lon: point.lonDeg,
+      });
+      const hit = await downRay(page, point.latDeg, point.lonDeg, Math.max(originM + top.heightM, terrainM ?? originM) + 150);
+      const aboveOrigin = (hit?.heightM ?? Number.NaN) - originM;
+      // A model whose highest collision is a surface at or under the terrain there (a waterfall's
+      // river, 30 m elevation data holding the gorge a little higher) is hit only where it lies
+      // above the terrain: the ray then meets the terrain.
+      const terrainAboveOrigin = terrainM === null ? Number.NEGATIVE_INFINITY : terrainM - originM;
+      const expectedM = Math.max(top.heightM, terrainAboveOrigin);
+      const expectedSource = top.heightM >= terrainAboveOrigin ? 'landmarks' : 'terrain';
+      const line =
+        `${id}: ${status?.state}, ground ${groundM.toFixed(1)} m (ellipsoid), terrain level ${status?.terrainLevel}, ` +
+        `top ${top.heightM.toFixed(1)} m at (${top.x.toFixed(0)}, ${top.z.toFixed(0)})${top.part === '' ? '' : ` (part ${top.part})`}, ` +
+        `terrain there ${terrainAboveOrigin.toFixed(1)} m, ray hit ${hit?.source ?? 'nothing'} at ${aboveOrigin.toFixed(1)} m`;
+      lines.push(line);
+      // Near the top: the grid point is within a few decimetres of the true top, which on a
+      // sloped top (a pyramid's apex) moves the height a little.
+      const toleranceM = Math.max(2, 0.02 * expectedM);
+      const sourceOk = hit?.source === expectedSource || Math.abs(top.heightM - terrainAboveOrigin) < toleranceM;
+      if (status?.state !== 'shown' || !Number.isFinite(groundM) || !sourceOk || Math.abs(aboveOrigin - expectedM) > toleranceM) {
+        failures.push(line);
+      }
+    }
+    await writeFile(info.outputPath('walk.txt'), `${lines.join('\n')}\n`);
+    expect(failures).toEqual([]);
+    await expectClean(page, watch);
+  });
 });

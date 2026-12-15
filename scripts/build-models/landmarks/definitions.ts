@@ -103,6 +103,14 @@ export function definitionProblems(def: LandmarkDefinition, fileId: string): str
     if (e.kind === 'circle' && !(e.radiusM > 0 && finitePoints([e.centre]))) problems.push(`exclusion[${i}]: bad circle`);
     if (e.kind === 'polygon' && !(e.points.length >= 3 && finitePoints(e.points))) problems.push(`exclusion[${i}]: bad polygon`);
   });
+  (def.terrain ?? []).forEach((zone, i) => {
+    const e = zone.shape;
+    if (e.kind === 'circle' && !(e.radiusM > 0 && finitePoints([e.centre]))) problems.push(`terrain[${i}]: bad circle`);
+    if (e.kind === 'polygon' && !(e.points.length >= 3 && finitePoints(e.points))) problems.push(`terrain[${i}]: bad polygon`);
+    if (zone.mode !== 'flatten' && zone.mode !== 'raise') problems.push(`terrain[${i}]: mode must be 'flatten' or 'raise'`);
+    if (!Number.isFinite(zone.heightMslM)) problems.push(`terrain[${i}]: heightMslM must be finite`);
+    if (!(zone.blendM >= 0 && Number.isFinite(zone.blendM))) problems.push(`terrain[${i}]: blendM must be finite and >= 0`);
+  });
   const urls = new Set(def.sources.map((s) => s.url));
   if (urls.size === 0) problems.push('no sources');
   for (const d of def.dimensions) {
@@ -142,6 +150,8 @@ export function manifestEntry(def: LandmarkDefinition, summary: GlbSummary, byte
     boundsMax: summary.bounds.max,
     collision: def.collision,
     exclusion: def.exclusion,
+    // Optional: left out of the manifest when the definition has none.
+    terrain: def.terrain,
     triangles: summary.triangles,
     bytes,
     nodes: summary.nodes,

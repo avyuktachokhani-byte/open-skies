@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { ChevronLeftIcon, MoreIcon } from '@/components/ui/icons';
 import { arrangeToolbar } from './arrange';
 import { TOOLBAR_ITEMS, type ToolbarItem } from './items';
@@ -48,11 +48,42 @@ export function Toolbar() {
   );
 }
 
+const ROOT_SELECTOR = '[data-testid="game-root"]';
+
+/**
+ * While the "More" list is open, publishes where it ends as `--more-menu-bottom` (pixels from the
+ * top of the game) on the game root, so the HUD can move what sits under it on a phone (the place
+ * name, warnings) down below it instead of being covered (hud.module.css).
+ */
+function usePublishMenuBottom(menu: HTMLElement | null): void {
+  useLayoutEffect(() => {
+    const root = menu?.closest<HTMLElement>(ROOT_SELECTOR) ?? null;
+    if (menu === null || root === null) {
+      return undefined;
+    }
+    const publish = () => {
+      const bottom = Math.ceil(menu.getBoundingClientRect().bottom - root.getBoundingClientRect().top);
+      root.style.setProperty('--more-menu-bottom', `${Math.max(bottom, 0)}px`);
+    };
+    publish();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(publish);
+    observer?.observe(menu);
+    window.addEventListener('resize', publish);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', publish);
+      root.style.removeProperty('--more-menu-bottom');
+    };
+  }, [menu]);
+}
+
 function MoreMenu({ items }: { items: ToolbarItem[] }) {
   const [open, setOpen] = useState(false);
+  const [menu, setMenu] = useState<HTMLDivElement | null>(null);
   const menuId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  usePublishMenuBottom(open ? menu : null);
 
   useEffect(() => {
     if (!open) {
@@ -103,7 +134,15 @@ function MoreMenu({ items }: { items: ToolbarItem[] }) {
         {open ? <ChevronLeftIcon /> : <MoreIcon />}
       </button>
       {open ? (
-        <div id={menuId} role="menu" aria-label="More tools" className={styles.menu} onClick={() => setOpen(false)}>
+        <div
+          ref={setMenu}
+          id={menuId}
+          role="menu"
+          aria-label="More tools"
+          className={styles.menu}
+          data-testid="toolbar-more-menu"
+          onClick={() => setOpen(false)}
+        >
           <ToolbarPlacementContext value="list">
             {items.map((item) => (
               <item.Component key={item.id} />

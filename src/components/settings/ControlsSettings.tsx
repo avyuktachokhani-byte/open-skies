@@ -29,11 +29,11 @@ export function ControlsSettings() {
         onChange={(value) => updateSettings({ handlingMode: value })}
       />
       <Toggle
-        label="Invert pitch keys"
+        label="Invert pitch"
         description={
           invertPitch
-            ? `On: ${down} pulls the nose up and ${up} pushes it down.`
-            : `Off: ${down} pushes the nose down and ${up} pulls it up, like pushing and pulling a control column.`
+            ? `On: ${down} pulls the nose up and ${up} pushes it down; a controller stick or the on-screen stick pushed forward (up) raises the nose.`
+            : `Off: ${down} pushes the nose down and ${up} pulls it up, like pushing and pulling a control column; so do a controller stick and the on-screen stick.`
         }
         checked={invertPitch}
         testId="settings-invert-pitch"

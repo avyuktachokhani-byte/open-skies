@@ -43,27 +43,24 @@ export function Multiplayer() {
     hydrateMultiplayer();
   }, []);
 
-  // A share link: prefill the code and open the join flow, once per page load. Deferred to
-  // after GameUi has opened the main menu (its layout effect) or started the flight (?e2e=1),
-  // and after a development double mount, whose cleanup resets the menus.
+  // A share link: prefill the code and open the join flow, once per page load. GameUi's layout
+  // effect has opened the main menu (or started the flight, ?e2e=1) before this effect runs, and
+  // it keeps the menus as they are over a development double mount (overlayEngine.ts).
   useEffect(() => {
     if (engine === null || inviteHandled.current) {
-      return undefined;
+      return;
     }
-    const timer = window.setTimeout(() => {
-      inviteHandled.current = true;
-      const code = inviteFromSearch(window.location.search);
-      if (code === null) {
-        return;
-      }
-      multiplayerStore.setState({ invite: code });
-      if (uiStore.getState().started) {
-        openRoomStep();
-      } else {
-        updateMenuDraft({ step: 'session', session: ROOM_SESSION_ID });
-      }
-    }, 0);
-    return () => window.clearTimeout(timer);
+    inviteHandled.current = true;
+    const code = inviteFromSearch(window.location.search);
+    if (code === null) {
+      return;
+    }
+    multiplayerStore.setState({ invite: code });
+    if (uiStore.getState().started) {
+      openRoomStep();
+    } else {
+      updateMenuDraft({ step: 'session', session: ROOM_SESSION_ID });
+    }
   }, [engine]);
 
   // The other players on the minimap and the world map (an empty list when solo).

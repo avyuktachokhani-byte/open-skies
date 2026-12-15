@@ -8,6 +8,7 @@ import {
   playerStateFrom,
   rosterChanges,
   rosterOf,
+  shouldShareState,
 } from '@/engine/net/MultiplayerSystem';
 import type { NetPlayer } from '@/engine/net/netClient';
 import { DEFAULT_SPAWN_AGL_M } from '@/engine/flight/FlightSystem';
@@ -54,6 +55,22 @@ describe('the state sent to the room', () => {
       onGround: false,
       t: 123_456,
     });
+  });
+});
+
+describe('when this player is shown to the room', () => {
+  const ready = { online: true, spawning: false, spawnReady: true, flying: true };
+
+  it('sends state only when online, placed and flying', () => {
+    expect(shouldShareState(ready)).toBe(true);
+    expect(shouldShareState({ ...ready, online: false })).toBe(false);
+    expect(shouldShareState({ ...ready, spawning: true })).toBe(false);
+    expect(shouldShareState({ ...ready, spawnReady: false })).toBe(false);
+  });
+
+  it('sends nothing while the player is still in the main menu before the first flight', () => {
+    // Joined from the menu (a share link): listed in the room, but not parked at the default start.
+    expect(shouldShareState({ ...ready, flying: false })).toBe(false);
   });
 });
 

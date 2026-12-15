@@ -51,6 +51,10 @@
  *    hundreds. Shapes of a separately placed part carry `part: '<node>'`.
  *    EXCLUSION: polygons / circles (model frame) where OpenStreetMap buildings must vanish
  *    because the model replaces them. Cover the model's footprint and nothing else.
+ *    TERRAIN (optional): where the elevation data itself is wrong under the model (a mound
+ *    where the building stands, as at Giza), `terrain` zones flatten it to a level (metres
+ *    above sea level, from the surrounding ground) with a blend band; the drawn terrain and
+ *    the collision both change, and the placement samples read the corrected surface.
  *    PLACEMENT: `samples` (model-frame x, z) where the terrain is read when the model is
  *    placed, `rule` (min / median / mean), `baseY`. A complex on uneven ground lists `parts`:
  *    each top-level node with its own samples and baseY is moved onto its own ground.
@@ -78,7 +82,7 @@
  */
 import type { Model } from '../lib/model';
 import type { CollisionShape } from '../../../src/engine/world/landmarks/shapes';
-import type { LandmarkAnchor, LandmarkExclusion, LandmarkPlacement } from '../../../src/engine/world/landmarks/types';
+import type { LandmarkAnchor, LandmarkExclusion, LandmarkPlacement, LandmarkTerrainZone } from '../../../src/engine/world/landmarks/types';
 
 export type {
   BoxShape,
@@ -88,7 +92,13 @@ export type {
   HeightfieldShape,
   PrismShape,
 } from '../../../src/engine/world/landmarks/shapes';
-export type { LandmarkAnchor, LandmarkExclusion, LandmarkPart, LandmarkPlacement } from '../../../src/engine/world/landmarks/types';
+export type {
+  LandmarkAnchor,
+  LandmarkExclusion,
+  LandmarkPart,
+  LandmarkPlacement,
+  LandmarkTerrainZone,
+} from '../../../src/engine/world/landmarks/types';
 
 export interface SourceRef {
   label: string;
@@ -136,6 +146,13 @@ export interface LandmarkDefinition {
   collision: readonly CollisionShape[];
   /** Footprints where OpenStreetMap buildings are suppressed, model frame. */
   exclusion: readonly LandmarkExclusion[];
+  /**
+   * Optional terrain overrides, model frame: where the elevation data is wrong under the model
+   * (a mound where the building stands, missing reclaimed land), the surface it gets instead.
+   * Applied to the drawn terrain and the collision heights alike; the placement samples read the
+   * overridden surface. Most models need none. See LandmarkTerrainZone.
+   */
+  terrain?: readonly LandmarkTerrainZone[];
   placement: LandmarkPlacement;
   /** Where the dimensions, positions and orientations come from. */
   sources: readonly SourceRef[];

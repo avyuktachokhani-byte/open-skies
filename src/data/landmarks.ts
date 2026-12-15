@@ -1,8 +1,11 @@
 /**
  * The owner's 50 landmarks: where they are and what they are. Pure data, no imports.
  *
- * Coordinates are exactly the owner's list (degrees, south / west negative); they are the
- * place to fly to and the label position. Where one of our own 3D models stands there, its
+ * Coordinates are the owner's list (degrees, south / west negative), checked against
+ * OpenStreetMap and by looking at each in the app; the four that were not on the landmark were
+ * moved onto it (Chichén Itzá, Great Wall, Forbidden City, Oriental Pearl), with the evidence and
+ * the owner's original in `src/data/landmarkVerification.ts`. They are the place to fly to and
+ * the label position. Where one of our own 3D models stands there, its
  * placement (anchor, heading, collision) is in the generated model manifest
  * `src/data/landmarkModels.ts`, keyed by the same `id`.
  *
@@ -28,19 +31,34 @@ export const LANDMARK_REGIONS: readonly LandmarkRegion[] = [
 export type LandmarkKind = 'structure' | 'natural' | 'mixed';
 
 /**
- * A camera view that shows the landmark well (for teleport presets and thumbnails). Chosen by
- * looking at the place in the app; not set for any landmark yet.
+ * A good first look at a landmark, chosen by looking at each place in the app (real terrain,
+ * imagery, OSM buildings and our models; see src/data/landmarkVerification.ts). The viewer
+ * stands `distanceM` from the landmark's coordinate on the bearing `headingDeg + 180`, `aglM`
+ * above the ground under it, and looks along `headingDeg` at the point `targetAglM` above the
+ * ground at the coordinate. The heading puts the sun behind or beside the viewer in the morning
+ * where the setting allows (looking roughly north in the northern hemisphere, south in the
+ * southern), and frames the landmark against its best side.
+ *
+ * Used by:
+ *   - flying there (landmarks menu, main menu, world map, search): src/lib/approach.ts
+ *     planApproach arrives on `headingDeg`, `distanceM` out and `aglM` up, kept within
+ *     1.5-4 km and 300-900 m above the ground (a closer view still starts 1.5 km out);
+ *   - the thumbnails (scripts/render-landmark-thumbs.ts): the camera exactly as described.
+ *
+ * The approach flies straight at the coordinate, so for a tall structure `aglM` is at least
+ * 100 m above its top (the Eiffel Tower, the towers of Asia, the Burj Khalifa). The spawn adds
+ * its own margin on top of that when the structure is already loaded: the aircraft starts
+ * `aglM` above the highest surface in its run-in area (src/engine/flight/spawnArea.ts).
  */
 export interface LandmarkView {
-  /** Where the camera / aircraft is, degrees. */
-  latDeg: number;
-  lonDeg: number;
-  /** Height above the ground, metres. */
-  aglM: number;
-  /** True heading the view looks along, degrees. */
+  /** True heading the view looks along, towards the landmark, degrees [0, 360). */
   headingDeg: number;
-  /** Degrees above the horizon (negative looks down). */
-  pitchDeg: number;
+  /** Horizontal distance from the viewer to the landmark's coordinate, metres. */
+  distanceM: number;
+  /** Height of the viewer above the ground beneath it, metres. */
+  aglM: number;
+  /** Height above the ground at the coordinate that the view is aimed at, metres. */
+  targetAglM: number;
 }
 
 export interface Landmark {
@@ -55,7 +73,7 @@ export interface Landmark {
   kind: LandmarkKind;
   /** One line for lists and the HUD. */
   description: string;
-  /** Not chosen yet: to be set by looking at each place in the app. */
+  /** How to look at it first (approach heading, distance and height; thumbnail camera). */
   suggestedView?: LandmarkView;
 }
 
@@ -70,6 +88,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -73.9857,
     kind: 'structure',
     description: 'Art Deco skyscraper of 1931 in Midtown Manhattan, 443 m to the tip of its mast.',
+    suggestedView: { headingDeg: 30, distanceM: 1000, aglM: 550, targetAglM: 300 },
   },
   {
     id: 'statue-of-liberty',
@@ -80,6 +99,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -74.0445,
     kind: 'structure',
     description: 'Copper statue on Liberty Island in New York Harbor, 93 m from the ground to the torch.',
+    suggestedView: { headingDeg: 45, distanceM: 450, aglM: 100, targetAglM: 50 },
   },
   {
     id: 'golden-gate-bridge',
@@ -90,6 +110,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -122.4783,
     kind: 'structure',
     description: 'Suspension bridge of 1937 across the Golden Gate strait: 1 280 m main span, 227 m towers.',
+    suggestedView: { headingDeg: 280, distanceM: 2600, aglM: 350, targetAglM: 80 },
   },
   {
     id: 'grand-canyon',
@@ -100,6 +121,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -112.1129,
     kind: 'natural',
     description: 'Canyon cut by the Colorado River in Arizona, up to 1.8 km deep and 29 km wide.',
+    suggestedView: { headingDeg: 0, distanceM: 7000, aglM: 900, targetAglM: 300 },
   },
   {
     id: 'hollywood-sign',
@@ -110,6 +132,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -118.3215,
     kind: 'mixed',
     description: 'Nine white letters, 13.7 m tall, on the slope of Mount Lee above Los Angeles.',
+    suggestedView: { headingDeg: 355, distanceM: 450, aglM: 200, targetAglM: 5 },
   },
   {
     id: 'las-vegas-strip',
@@ -120,6 +143,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -115.1728,
     kind: 'structure',
     description: 'Boulevard of resort hotels and casinos in the Mojave Desert, Nevada.',
+    suggestedView: { headingDeg: 15, distanceM: 1500, aglM: 450, targetAglM: 60 },
   },
   {
     id: 'niagara-falls',
@@ -130,6 +154,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -79.0747,
     kind: 'mixed',
     description: 'Three waterfalls on the Niagara River; the Horseshoe Falls drop about 51 m.',
+    suggestedView: { headingDeg: 160, distanceM: 2200, aglM: 450, targetAglM: 0 },
   },
   {
     id: 'cn-tower',
@@ -140,16 +165,18 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -79.3871,
     kind: 'structure',
     description: 'Concrete communications tower of 1976 on the Toronto waterfront, 553 m tall.',
+    suggestedView: { headingDeg: 0, distanceM: 2000, aglM: 650, targetAglM: 300 },
   },
   {
     id: 'chichen-itza',
     name: 'Chichén Itzá',
     region: 'Americas',
     country: 'Mexico',
-    latDeg: 20.6843,
-    lonDeg: -88.5678,
+    latDeg: 20.68299,
+    lonDeg: -88.56864,
     kind: 'structure',
     description: 'Maya city in Yucatán; the stepped pyramid El Castillo rises about 30 m.',
+    suggestedView: { headingDeg: 20, distanceM: 320, aglM: 80, targetAglM: 12 },
   },
   {
     id: 'christ-the-redeemer',
@@ -160,6 +187,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -43.2105,
     kind: 'mixed',
     description: 'Art Deco statue of 1931 on the 710 m summit of Corcovado above Rio de Janeiro.',
+    suggestedView: { headingDeg: 300, distanceM: 700, aglM: 350, targetAglM: 25 },
   },
   {
     id: 'machu-picchu',
@@ -170,6 +198,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -72.545,
     kind: 'mixed',
     description: '15th-century Inca citadel on a ridge 2 430 m high above the Urubamba valley.',
+    suggestedView: { headingDeg: 320, distanceM: 900, aglM: 300, targetAglM: 0 },
   },
   {
     id: 'iguazu-falls',
@@ -180,6 +209,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -54.4367,
     kind: 'mixed',
     description: 'Some 275 cascades of the Iguazu River along nearly 3 km, around the Devil’s Throat.',
+    suggestedView: { headingDeg: 170, distanceM: 1500, aglM: 350, targetAglM: 0 },
   },
   // Europe
   {
@@ -191,6 +221,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 2.2945,
     kind: 'structure',
     description: 'Wrought-iron lattice tower of 1889 on the Champ de Mars in Paris, 330 m tall.',
+    suggestedView: { headingDeg: 314, distanceM: 1500, aglM: 450, targetAglM: 150 },
   },
   {
     id: 'big-ben-westminster',
@@ -201,6 +232,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -0.1246,
     kind: 'structure',
     description: 'The Palace of Westminster on the Thames and its 96 m clock tower, the Elizabeth Tower.',
+    suggestedView: { headingDeg: 280, distanceM: 450, aglM: 160, targetAglM: 50 },
   },
   {
     id: 'tower-bridge',
@@ -211,6 +243,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -0.0754,
     kind: 'structure',
     description: 'Combined bascule and suspension bridge of 1894 over the Thames, with two 65 m towers.',
+    suggestedView: { headingDeg: 280, distanceM: 500, aglM: 120, targetAglM: 30 },
   },
   {
     id: 'stonehenge',
@@ -221,6 +254,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -1.8262,
     kind: 'structure',
     description: 'Prehistoric ring of standing stones on Salisbury Plain, raised around 2500 BC.',
+    suggestedView: { headingDeg: 20, distanceM: 300, aglM: 55, targetAglM: 0 },
   },
   {
     id: 'mont-saint-michel',
@@ -231,6 +265,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -1.5115,
     kind: 'mixed',
     description: 'Tidal island in Normandy crowned by a medieval abbey, its spire 170 m above the bay.',
+    suggestedView: { headingDeg: 0, distanceM: 1500, aglM: 200, targetAglM: 40 },
   },
   {
     id: 'colosseum',
@@ -241,6 +276,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 12.4922,
     kind: 'structure',
     description: 'Elliptical Roman amphitheatre of AD 80 in the centre of Rome, 189 m long and 48 m high.',
+    suggestedView: { headingDeg: 30, distanceM: 450, aglM: 150, targetAglM: 25 },
   },
   {
     id: 'st-peters-basilica',
@@ -251,6 +287,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 12.4539,
     kind: 'structure',
     description: 'Renaissance basilica in Vatican City whose dome rises 136.6 m above St. Peter’s Square.',
+    suggestedView: { headingDeg: 270, distanceM: 700, aglM: 160, targetAglM: 60 },
   },
   {
     id: 'leaning-tower-of-pisa',
@@ -261,6 +298,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 10.3966,
     kind: 'structure',
     description: 'Freestanding marble bell tower of Pisa Cathedral, 56 m tall and leaning about 4 degrees.',
+    suggestedView: { headingDeg: 45, distanceM: 300, aglM: 70, targetAglM: 30 },
   },
   {
     id: 'venice-st-marks',
@@ -271,6 +309,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 12.3388,
     kind: 'structure',
     description: 'St Mark’s Square in the lagoon city of Venice, with the basilica and the 99 m campanile.',
+    suggestedView: { headingDeg: 0, distanceM: 500, aglM: 100, targetAglM: 40 },
   },
   {
     id: 'sagrada-familia',
@@ -281,6 +320,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 2.1744,
     kind: 'structure',
     description: 'Gaudí’s basilica in Barcelona, under construction since 1882; its central tower passes 170 m.',
+    suggestedView: { headingDeg: 315, distanceM: 550, aglM: 180, targetAglM: 80 },
   },
   {
     id: 'acropolis',
@@ -291,6 +331,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 23.7267,
     kind: 'mixed',
     description: 'Rock citadel above Athens carrying the Parthenon and other 5th-century BC temples.',
+    suggestedView: { headingDeg: 45, distanceM: 450, aglM: 150, targetAglM: 20 },
   },
   {
     id: 'santorini-oia',
@@ -301,6 +342,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 25.3753,
     kind: 'mixed',
     description: 'White village on the rim of Santorini’s flooded volcanic caldera in the Aegean.',
+    suggestedView: { headingDeg: 45, distanceM: 2000, aglM: 250, targetAglM: 50 },
   },
   {
     id: 'brandenburg-gate',
@@ -311,6 +353,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 13.3777,
     kind: 'structure',
     description: 'Neoclassical sandstone gate of 1791 in Berlin, 26 m high, crowned by the Quadriga.',
+    suggestedView: { headingDeg: 270, distanceM: 300, aglM: 55, targetAglM: 12 },
   },
   {
     id: 'neuschwanstein-castle',
@@ -321,6 +364,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 10.7498,
     kind: 'structure',
     description: 'Romanesque Revival palace of King Ludwig II on a crag above the Pöllat gorge, Bavaria.',
+    suggestedView: { headingDeg: 315, distanceM: 450, aglM: 100, targetAglM: 30 },
   },
   {
     id: 'matterhorn',
@@ -331,6 +375,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 7.6586,
     kind: 'natural',
     description: 'Pyramidal peak of the Pennine Alps above Zermatt, 4 478 m high.',
+    suggestedView: { headingDeg: 225, distanceM: 7000, aglM: 800, targetAglM: 0 },
   },
   {
     id: 'st-basils-red-square',
@@ -341,6 +386,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 37.6231,
     kind: 'structure',
     description: 'Red Square in Moscow and St. Basil’s Cathedral of 1561 with its painted onion domes.',
+    suggestedView: { headingDeg: 0, distanceM: 300, aglM: 70, targetAglM: 25 },
   },
   {
     id: 'hagia-sophia',
@@ -351,6 +397,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 28.9802,
     kind: 'structure',
     description: 'Domed basilica of AD 537 in Istanbul, the dome 55.6 m above the floor.',
+    suggestedView: { headingDeg: 30, distanceM: 450, aglM: 150, targetAglM: 30 },
   },
   // Middle East & Africa
   {
@@ -362,6 +409,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 31.1342,
     kind: 'structure',
     description: 'The pyramids of Khufu, Khafre and Menkaure and the Great Sphinx on the Giza plateau.',
+    suggestedView: { headingDeg: 315, distanceM: 2500, aglM: 300, targetAglM: 50 },
   },
   {
     id: 'petra',
@@ -372,6 +420,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 35.4444,
     kind: 'mixed',
     description: 'Nabataean city carved into rose-red sandstone cliffs, reached through the Siq gorge.',
+    suggestedView: { headingDeg: 20, distanceM: 1500, aglM: 400, targetAglM: 0 },
   },
   {
     id: 'jerusalem-old-city',
@@ -382,6 +431,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 35.2354,
     kind: 'structure',
     description: 'Walled city of 0.9 km² with the Dome of the Rock, the Western Wall and the Holy Sepulchre.',
+    suggestedView: { headingDeg: 270, distanceM: 800, aglM: 150, targetAglM: 20 },
   },
   {
     id: 'burj-khalifa',
@@ -392,6 +442,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 55.2744,
     kind: 'structure',
     description: 'Skyscraper in Dubai completed in 2010, the world’s tallest building at 828 m.',
+    suggestedView: { headingDeg: 330, distanceM: 3000, aglM: 900, targetAglM: 450 },
   },
   {
     id: 'palm-jumeirah',
@@ -402,6 +453,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 55.139,
     kind: 'structure',
     description: 'Artificial palm-shaped island off Dubai, reclaimed from the sea between 2001 and 2006.',
+    suggestedView: { headingDeg: 320, distanceM: 4500, aglM: 900, targetAglM: 0 },
   },
   {
     id: 'table-mountain',
@@ -412,6 +464,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 18.4098,
     kind: 'natural',
     description: 'Flat-topped sandstone massif above Cape Town, 1 085 m at Maclear’s Beacon.',
+    suggestedView: { headingDeg: 180, distanceM: 6000, aglM: 600, targetAglM: 0 },
   },
   {
     id: 'victoria-falls',
@@ -422,6 +475,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 25.8572,
     kind: 'mixed',
     description: 'The Zambezi drops up to 108 m into a 1.7 km wide chasm on the Zambia–Zimbabwe border.',
+    suggestedView: { headingDeg: 340, distanceM: 1800, aglM: 400, targetAglM: 0 },
   },
   // Asia
   {
@@ -433,6 +487,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 78.0421,
     kind: 'structure',
     description: 'White marble mausoleum of 1653 on the Yamuna in Agra, 73 m to the dome finial.',
+    suggestedView: { headingDeg: 0, distanceM: 800, aglM: 150, targetAglM: 40 },
   },
   {
     id: 'gateway-of-india',
@@ -443,6 +498,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 72.8347,
     kind: 'structure',
     description: 'Basalt arch of 1924 on the Mumbai waterfront, 26 m high, facing the Arabian Sea.',
+    suggestedView: { headingDeg: 290, distanceM: 320, aglM: 60, targetAglM: 12 },
   },
   {
     id: 'mount-everest',
@@ -453,36 +509,40 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 86.925,
     kind: 'natural',
     description: 'Earth’s highest mountain, 8 849 m, on the crest of the Himalaya.',
+    suggestedView: { headingDeg: 190, distanceM: 14000, aglM: 1800, targetAglM: 0 },
   },
   {
     id: 'great-wall-mutianyu',
     name: 'Great Wall (Mutianyu)',
     region: 'Asia',
     country: 'China',
-    latDeg: 40.4319,
-    lonDeg: 116.5704,
+    latDeg: 40.42907,
+    lonDeg: 116.56818,
     kind: 'mixed',
     description: 'Restored Ming-dynasty section of the Great Wall following forested ridges north of Beijing.',
+    suggestedView: { headingDeg: 10, distanceM: 1200, aglM: 300, targetAglM: 20 },
   },
   {
     id: 'forbidden-city',
     name: 'Forbidden City',
     region: 'Asia',
     country: 'China',
-    latDeg: 39.9163,
-    lonDeg: 116.3972,
+    latDeg: 39.91727,
+    lonDeg: 116.39077,
     kind: 'structure',
     description: 'Walled imperial palace of the Ming and Qing emperors in Beijing, 961 m by 753 m.',
+    suggestedView: { headingDeg: 0, distanceM: 1800, aglM: 400, targetAglM: 10 },
   },
   {
     id: 'shanghai-bund',
     name: 'Shanghai Bund / Oriental Pearl',
     region: 'Asia',
     country: 'China',
-    latDeg: 31.2397,
-    lonDeg: 121.4998,
+    latDeg: 31.24195,
+    lonDeg: 121.49526,
     kind: 'structure',
     description: 'Huangpu riverfront of Shanghai, facing the 468 m Oriental Pearl Tower in Pudong.',
+    suggestedView: { headingDeg: 75, distanceM: 1800, aglM: 570, targetAglM: 250 },
   },
   {
     id: 'victoria-harbour',
@@ -493,6 +553,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 114.1694,
     kind: 'mixed',
     description: 'Deep natural harbour between Hong Kong Island and Kowloon, lined by skyscrapers.',
+    suggestedView: { headingDeg: 350, distanceM: 3500, aglM: 500, targetAglM: 0 },
   },
   {
     id: 'mount-fuji',
@@ -503,6 +564,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 138.7274,
     kind: 'natural',
     description: 'Japan’s highest peak, an active stratovolcano 3 776 m high.',
+    suggestedView: { headingDeg: 315, distanceM: 18000, aglM: 1200, targetAglM: 0 },
   },
   {
     id: 'tokyo-tower',
@@ -513,6 +575,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 139.7454,
     kind: 'structure',
     description: 'Orange-and-white lattice tower of 1958 in Minato, Tokyo, 333 m tall.',
+    suggestedView: { headingDeg: 350, distanceM: 1500, aglM: 450, targetAglM: 150 },
   },
   {
     id: 'angkor-wat',
@@ -523,6 +586,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 103.867,
     kind: 'structure',
     description: '12th-century temple complex near Siem Reap inside a 1.5 km by 1.3 km moat.',
+    suggestedView: { headingDeg: 80, distanceM: 1800, aglM: 300, targetAglM: 20 },
   },
   {
     id: 'marina-bay-sands',
@@ -533,6 +597,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 103.8607,
     kind: 'structure',
     description: 'Three 55-storey hotel towers in Singapore joined by a 340 m rooftop SkyPark.',
+    suggestedView: { headingDeg: 135, distanceM: 1500, aglM: 250, targetAglM: 120 },
   },
   {
     id: 'petronas-towers',
@@ -543,6 +608,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 101.7116,
     kind: 'structure',
     description: 'Twin 452 m skyscrapers in Kuala Lumpur linked by a skybridge on floors 41 and 42.',
+    suggestedView: { headingDeg: 20, distanceM: 1800, aglM: 550, targetAglM: 250 },
   },
   // Oceania
   {
@@ -554,6 +620,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 151.2153,
     kind: 'structure',
     description: 'Performing-arts centre of 1973 on Bennelong Point with sail-like roof shells.',
+    suggestedView: { headingDeg: 215, distanceM: 700, aglM: 150, targetAglM: 30 },
   },
   {
     id: 'uluru',
@@ -564,6 +631,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 131.0369,
     kind: 'natural',
     description: 'Sandstone monolith in central Australia rising 348 m above the surrounding plain.',
+    suggestedView: { headingDeg: 180, distanceM: 6000, aglM: 500, targetAglM: 100 },
   },
 ];
 

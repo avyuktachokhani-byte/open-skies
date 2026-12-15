@@ -275,3 +275,12 @@ export function GlobeIcon(props: IconProps) {
     </Icon>
   );
 }
+
+export function InfoIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="9.5" />
+      <path d="M12 11v6M12 7.2v.2" />
+    </Icon>
+  );
+}

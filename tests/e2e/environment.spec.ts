@@ -6,7 +6,8 @@
  * follows the aircraft type and stops when muted or paused. Every test ends with zero console
  * errors and zero page errors.
  *
- * The fixture world is at 10 N, 30 W: local (mean solar) time there is UTC - 2 h.
+ * The fixture world is at 10 N, 30 W, on the open sea: local time there is nautical time, UTC - 2 h
+ * (the same as mean solar time at 30 W).
  */
 import { expect, test, type Page } from '@playwright/test';
 import { fixturePointDeg } from '../../src/engine/world/fixture';
@@ -239,8 +240,13 @@ test.describe('environment', () => {
 
     await pressToolbar(page, 'toolbar-time-weather');
     await expect(panel).toBeVisible();
-    await expect(page.getByTestId('environment-time-basis')).toContainText('Solar time at 30.0° W');
-    await expect(page.getByTestId('environment-time-basis')).toContainText('UTC−2');
+    // Local time is the civil time of the zone below; on the open sea that is the nautical zone.
+    await expect(page.getByTestId('environment-time-basis')).toContainText(/^\d\d:\d\d local \(nautical zone, UTC−2\)$/);
+    await expect(page.getByTestId('environment-time-note')).toContainText('nautical time');
+    const zone = await environment(page);
+    expect(zone.sky.timeZone).toBe('Etc/GMT+2');
+    expect(zone.sky.timeZoneKind).toBe('nautical');
+    expect(zone.sky.utcOffsetMinutes).toBe(-120);
 
     // Real local time: the world clock jumps to now.
     const realTime = page.getByTestId('environment-real-time');
@@ -258,6 +264,8 @@ test.describe('environment', () => {
     const chosen = await environment(page);
     expect(chosen.sky.localDate).toBe('2026-12-21');
     expect(Math.abs(chosen.sky.localMinutes - 390)).toBeLessThan(1);
+    expect(chosen.sky.iso.startsWith('2026-12-21T08:30')).toBe(true);
+    await expect(page.getByTestId('environment-time-basis')).toContainText('06:30 local (nautical zone, UTC−2)');
     // Midwinter at 10 N the sun rises at about 06:16 solar time: a quarter of an hour later it
     // is a few degrees up.
     expect(chosen.sky.sunElevationDeg).toBeGreaterThan(1);

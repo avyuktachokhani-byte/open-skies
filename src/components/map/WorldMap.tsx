@@ -6,7 +6,7 @@ import { useClientGazetteer } from '@/components/search/clientGazetteer';
 import { MinusIcon, PlusIcon } from '@/components/search/icons';
 import { useEngine } from '@/components/shell/EngineContext';
 import { placeFromLandmark, flyToPlace } from '@/components/teleport/flyTo';
-import { Button } from '@/components/ui';
+import { Button, useKeyboardHints } from '@/components/ui';
 import { CloseIcon, LocateIcon, PlaneIcon } from '@/components/ui/icons';
 import { GAZETTEER_CREDITS } from '@/data/gazetteer/credits';
 import { LANDMARKS, type Landmark } from '@/data/landmarks';
@@ -106,6 +106,7 @@ function coveredAreas(surface: HTMLElement, elements: readonly (HTMLElement | nu
  */
 export function WorldMap() {
   const engine = useEngine();
+  const keyHints = useKeyboardHints();
   const units = useSettingsStore((state) => state.units);
   const { status, map, retry } = useWorldMapData();
   const { gazetteer } = useClientGazetteer();
@@ -425,7 +426,7 @@ export function WorldMap() {
       </div>
 
       <div ref={controlsRef} className={styles.mapControls}>
-        <button type="button" className={styles.mapButton} aria-label="Close the map (Esc)" title="Close (Esc)" data-testid="world-map-close" onClick={close}>
+        <button type="button" className={styles.mapButton} aria-label={keyHints ? 'Close the map (Esc)' : 'Close the map'} title={keyHints ? 'Close (Esc)' : 'Close'} data-testid="world-map-close" onClick={close}>
           <CloseIcon size={20} />
         </button>
         <button type="button" className={styles.mapButton} aria-label="Zoom in" title="Zoom in" data-testid="world-map-zoom-in" onClick={() => zoomBy(2)}>
@@ -526,7 +527,7 @@ function FlyConfirm({
   useEffect(() => {
     flyRef.current?.focus({ preventScroll: true });
   }, [landmark.id]);
-  const approach = describeApproach(units);
+  const approach = describeApproach(units, placeFromLandmark(landmark));
   const distance = player === null ? null : greatCircleDistance(player.latDeg, player.lonDeg, landmark.latDeg, landmark.lonDeg);
   return (
     <div className={styles.confirm} role="dialog" aria-modal="false" aria-labelledby="map-confirm-title" data-testid="map-confirm">

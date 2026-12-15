@@ -4,7 +4,8 @@ import { useEffect, useId, type KeyboardEvent } from 'react';
 import { useEngine } from '@/components/shell/EngineContext';
 import { IconButton, Panel, Segmented, Slider, Toggle, type SegmentOption } from '@/components/ui';
 import { CloseIcon } from '@/components/ui/icons';
-import { formatClock, formatUtcOffset } from '@/engine/world/sky/localTime';
+import { formatClock } from '@/engine/world/sky/localTime';
+import type { ZoneKind } from '@/engine/world/sky/timeZone';
 import { WEATHER_PRESETS, WEATHER_PRESET_IDS, type WeatherPresetId } from '@/engine/world/weather/presets';
 import { formatDistance, formatHeading, formatSpeed } from '@/lib/units';
 import { environmentStore, useEnvironmentStore } from '@/state/environmentStore';
@@ -24,6 +25,16 @@ const PRESET_OPTIONS: readonly SegmentOption<WeatherPresetId>[] = WEATHER_PRESET
   value: id,
   label: PRESET_SHORT_LABELS[id],
 }));
+
+/** What the local time is, by how it is told (src/engine/world/sky/timeZone.ts). */
+const TIME_NOTES: Record<ZoneKind, string> = {
+  civil:
+    'Local time is the clock time of the time zone below the aircraft, daylight saving time included, and follows you from zone to zone. The sun is placed exactly for that date and time.',
+  nautical:
+    'Over the open sea local time is nautical time, as ships keep it: one hour for every 15° of longitude. The sun is placed exactly for that date and time.',
+  solar:
+    'This browser does not know the time zone here, so local time is solar time: noon is when the sun is highest at the aircraft\'s longitude. Clocks there may read differently.',
+};
 
 /** Five-minute steps on the time-of-day slider. */
 const TIME_STEP_MIN = 5;
@@ -92,7 +103,7 @@ function PanelBody() {
   const realTime = useEnvironmentStore((state) => state.realTime);
   const localDate = useEnvironmentStore((state) => state.localDate);
   const localMinutes = useEnvironmentStore((state) => state.localMinutes);
-  const utcOffsetMinutes = useEnvironmentStore((state) => state.utcOffsetMinutes);
+  const timeZoneKind = useEnvironmentStore((state) => state.timeZoneKind);
   const timeBasisLabel = useEnvironmentStore((state) => state.timeBasisLabel);
   const sunElevationDeg = useEnvironmentStore((state) => state.sunElevationDeg);
   const sunriseMinutes = useEnvironmentStore((state) => state.sunriseMinutes);
@@ -179,16 +190,15 @@ function PanelBody() {
         <dl className={styles.facts}>
           <dt>Clock</dt>
           <dd data-testid="environment-time-basis">
-            {timeBasisLabel} ({formatUtcOffset(utcOffsetMinutes)})
+            {formatClock(localMinutes)} {timeZoneKind === 'solar' ? '' : 'local '}({timeBasisLabel})
           </dd>
           <dt>Sun</dt>
           <dd>{sunText(sunElevationDeg)}</dd>
           <dt>Day</dt>
           <dd>{sunTimes(sunriseMinutes, sunsetMinutes, sunElevationDeg)}</dd>
         </dl>
-        <p className={styles.note}>
-          Local time is solar time: noon is when the sun is highest at the aircraft&apos;s longitude. The game has
-          no time-zone map, so clocks there may read an hour or more different.
+        <p className={styles.note} data-testid="environment-time-note">
+          {TIME_NOTES[timeZoneKind]}
         </p>
       </section>
 
@@ -200,6 +210,7 @@ function PanelBody() {
           value={weather}
           onChange={setWeather}
           hint={WEATHER_PRESETS[weather].description}
+          columns={2}
           testId="environment-weather"
         />
         <dl className={styles.facts} data-testid="environment-conditions">

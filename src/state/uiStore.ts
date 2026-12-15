@@ -21,7 +21,9 @@ export type Overlay =
   | { kind: 'main-menu' }
   | { kind: 'pause' }
   | { kind: 'settings'; tab: SettingsTab }
-  | { kind: 'controls-help' };
+  | { kind: 'controls-help' }
+  /** About & credits (src/components/credits). */
+  | { kind: 'credits' };
 
 export type OverlayKind = Overlay['kind'];
 
@@ -41,6 +43,10 @@ export interface FlightPlace {
   lonDeg: number;
   /** Heading chosen for this place (src/lib/approach.ts), degrees true. */
   suggestedHeadingDeg?: number;
+  /** Start distance chosen for this place (a landmark's suggested view; src/lib/approach.ts), metres. */
+  suggestedDistanceM?: number;
+  /** Start height above the ground chosen for this place (a landmark's suggested view), metres. */
+  suggestedAglM?: number;
 }
 
 /** Where to fly: a place, or "where I am" (keep the present position; only once flying). */
@@ -68,6 +74,11 @@ export interface UiState {
   /** Set while the aircraft is being placed at a chosen place (the HUD's loading card names it). */
   destination: string | null;
   /**
+   * The start distance and height of that placement (the loading card quotes them); null: the
+   * default 3 km and 600 m.
+   */
+  destinationApproach: { distanceM: number; aglM: number } | null;
+  /**
    * What happens to the pause state when the last overlay closes: true = the simulation runs
    * (Resume, Fly); false = it goes back to how it was before the overlay opened.
    */
@@ -87,6 +98,7 @@ export const INITIAL_UI_STATE: UiState = {
   started: false,
   menu: INITIAL_MENU_DRAFT,
   destination: null,
+  destinationApproach: null,
   resumeOnClose: false,
 };
 

@@ -212,6 +212,43 @@ test.describe('definition of done: take-off, views, keys', () => {
     await expectClean(page, watch);
   });
 
+  test('toolbar "Fly with friends": opens the room step where the aircraft is, holds the flight, and gives it back', async ({ page }, info) => {
+    const watch = await boot(page);
+    const press = (locator: Locator) => (info.project.name === 'mobile' ? locator.tap() : locator.click());
+    await spawn(page, -6000, -6000, 90, 'air', 600);
+    await advance(page, 1);
+    const before = await telemetry(page);
+    expect((await flightState(page)).paused).toBe(false);
+
+    // On phones it sits under "More" (the toolbar has more items than fit).
+    if ((await page.getByTestId('toolbar-rooms').count()) === 0) {
+      await press(page.getByTestId('toolbar-more'));
+    }
+    const rooms = page.getByTestId('toolbar-rooms');
+    await expect(rooms).toHaveAccessibleName(/Fly with friends/);
+    await press(rooms);
+    const menu = page.getByTestId('main-menu');
+    await expect(menu).toBeVisible();
+    await expect(menu).toHaveAttribute('data-step', 'session');
+    await expect(page.getByTestId('room-session')).toBeVisible();
+    await expect(page.getByTestId('room-create')).toBeVisible();
+    await expect(page.getByTestId('menu-summary')).toContainText('Where I am');
+    // The flight is held while the menu is open: no time passes, the aircraft stays put.
+    expect((await flightState(page)).paused).toBe(true);
+    await advance(page, 2);
+    const held = await telemetry(page);
+    expect(Math.abs(held.latDeg - before.latDeg) * 111_000).toBeLessThan(1);
+    expect(Math.abs(held.lonDeg - before.lonDeg) * 111_000).toBeLessThan(1);
+
+    // Closing the menu gives the flight back, unpaused, where it was.
+    await press(page.getByTestId('menu-close'));
+    await expect(menu).toBeHidden();
+    await expect.poll(async () => (await flightState(page)).paused).toBe(false);
+    await advance(page, 1);
+    expect((await telemetry(page)).lonDeg).toBeGreaterThan(before.lonDeg);
+    await expectClean(page, watch);
+  });
+
   test('settings take effect: graphics quality, debug readout, handling, inverted pitch keys', async ({ page }, info) => {
     const watch = await boot(page);
     const mobile = info.project.name === 'mobile';
