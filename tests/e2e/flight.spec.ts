@@ -390,10 +390,11 @@ test.describe('flight in the fixture world', () => {
     expect(view?.cameraToAircraftM ?? 0).toBeGreaterThan(15);
     expect(view?.aircraftShown).toBe(true);
 
-    // M and T only raise their flags in this phase.
+    // M opens the world map; T opens the teleport dialog in its place (one at a time).
     await page.keyboard.press('KeyM');
+    expect(await flightState(page)).toMatchObject({ mapOpen: true, teleportOpen: false });
     await page.keyboard.press('KeyT');
-    expect(await flightState(page)).toMatchObject({ mapOpen: true, teleportOpen: true });
+    expect(await flightState(page)).toMatchObject({ mapOpen: false, teleportOpen: true });
 
     await expectClean(page, watch);
   });

@@ -1,21 +1,31 @@
 'use client';
 
+import { useKeyLabel } from '@/components/settings/useKeyLabel';
 import { useEngine } from '@/components/shell/EngineContext';
+import { DangerIcon, WarningIcon } from '@/components/ui/icons';
 import type { Engine } from '@/engine/Engine';
+import { APPROACH_AGL_M, describeApproach } from '@/lib/approach';
+import { formatAltitude, type UnitSystem } from '@/lib/units';
 import { useFlightStore } from '@/state/flightStore';
 import { useSettingsStore } from '@/state/settingsStore';
+import { useUiStore } from '@/state/uiStore';
 import { useWorldStore } from '@/state/worldStore';
 import { buildHudModel, sameHudModel, type HudFlag, type HudModel } from './hudModel';
+import { HUD_SLOTS } from './slots';
+import { useBannerClearance } from './useBannerClearance';
 import { useTelemetry } from './useTelemetry';
 import styles from './hud.module.css';
 
 /**
- * The flight HUD (v1): airspeed, altitude (MSL and above ground), heading, vertical speed,
- * throttle, flaps, gear, brakes and spoilers; stall, overspeed and ground-proximity warnings;
- * pause, spawn and crash overlays; an optional debug readout (F3 or `).
+ * The flight HUD: indicated airspeed with ground speed (and Mach on jets), altitude above mean
+ * sea level and above the ground, heading, vertical speed, throttle, flaps, gear, brakes and
+ * spoilers, all in the player's units; stall, overspeed and ground-proximity warnings (red
+ * octagon for danger, amber triangle for caution, always with words); the current place name
+ * (slot, see ./slots.ts); pause, spawn and crash overlays; an optional debug readout.
  *
- * Telemetry is sampled about ten times a second through `useTelemetry`; React never sees the
- * per-frame values. Everything is laid out clear of the attribution line (bottom left).
+ * Telemetry is sampled about twelve times a second through `useTelemetry`; React never sees the
+ * per-frame values. Everything is laid out clear of the attribution line (bottom left,
+ * --credits-height) and of the toolbar (top right). Hidden while the main menu is open.
  */
 export function Hud() {
   const engine = useEngine();
@@ -26,6 +36,11 @@ export function Hud() {
   const crash = useFlightStore((state) => state.crash);
   const view = useFlightStore((state) => state.view);
   const aircraftId = useFlightStore((state) => state.aircraftId);
+  const overlayOpen = useUiStore((state) => state.overlays.length > 0);
+  const mainMenuOpen = useUiStore((state) => state.overlays.some((overlay) => overlay.kind === 'main-menu'));
+  const destination = useUiStore((state) => state.destination);
+  const pauseKey = useKeyLabel('pause');
+  useBannerClearance();
 
   const model = useTelemetry(
     engine,
@@ -33,24 +48,32 @@ export function Hud() {
     { hz: 12, equal: sameHudModel },
   );
 
-  if (engine === null) {
+  if (engine === null || mainMenuOpen) {
     return null;
   }
   const flying = spawn.phase === 'ready' && model !== null;
+  const PlaceName = HUD_SLOTS.PlaceName;
 
   return (
     <div className={styles.hud} data-testid="hud" data-view={view} data-aircraft={aircraftId}>
       {flying ? <Readouts model={model} /> : null}
+      {flying && PlaceName !== null ? (
+        <div className={styles.placeSlot} aria-label="Current place">
+          <PlaceName />
+        </div>
+      ) : null}
       {flying && model.warnings.length > 0 && crash === null ? <Warnings model={model} /> : null}
-      {paused && crash === null ? (
+      {paused && crash === null && !overlayOpen ? (
         <div className={styles.paused} data-testid="hud-paused" role="status">
           <PauseGlyph />
           <span>Paused</span>
-          <span className={styles.pausedHint}>P to resume</span>
+          {pauseKey !== undefined ? <span className={styles.pausedHint}>{pauseKey} to resume</span> : null}
         </div>
       ) : null}
-      {spawn.phase === 'loading' && crash === null ? <SpawnOverlay progress={spawn.progress} /> : null}
-      {crash !== null ? <CrashOverlay reason={crash} /> : null}
+      {spawn.phase === 'loading' && crash === null ? (
+        <SpawnOverlay progress={spawn.progress} destination={destination} units={units} />
+      ) : null}
+      {crash !== null ? <CrashOverlay reason={crash} units={units} /> : null}
       {showDebug ? <DebugReadout engine={engine} /> : null}
     </div>
   );
@@ -77,9 +100,14 @@ function Readouts({ model }: { model: HudModel }) {
           {model.speed}
           <span className={styles.unit}>{model.speedUnit}</span>
         </span>
-        <span className={styles.secondary} data-testid="hud-speed-secondary">
-          {model.speedSecondary}
+        <span className={styles.secondary} data-testid="hud-gs">
+          {model.groundSpeed}
         </span>
+        {model.mach !== null ? (
+          <span className={styles.secondary} data-testid="hud-mach">
+            {model.mach}
+          </span>
+        ) : null}
       </section>
 
       <section className={`${styles.panel} ${styles.heading}`} aria-label="Heading" data-testid="hud-heading">
@@ -90,7 +118,7 @@ function Readouts({ model }: { model: HudModel }) {
       </section>
 
       <section className={`${styles.panel} ${styles.altitude}`} aria-label="Altitude" data-testid="hud-altitude">
-        <span className={styles.label}>ALT</span>
+        <span className={styles.label}>ALT MSL</span>
         <span className={styles.bigValue} data-testid="hud-alt">
           {model.altitude}
           <span className={styles.unit}>{model.altitudeUnit}</span>
@@ -135,10 +163,11 @@ function Warnings({ model }: { model: HudModel }) {
       {model.warnings.map((warning) => (
         <span
           key={warning.id}
-          className={`${styles.warning} ${toneClass(warning.tone)}`}
+          className={`${styles.warning} ${warning.tone === 'danger' ? styles.warningDanger : styles.warningCaution}`}
           data-testid={`hud-warning-${warning.id}`}
+          data-tone={warning.tone}
         >
-          <WarningGlyph />
+          {warning.tone === 'danger' ? <DangerIcon className={styles.glyph} /> : <WarningIcon className={styles.glyph} />}
           {warning.text}
         </span>
       ))}
@@ -146,12 +175,19 @@ function Warnings({ model }: { model: HudModel }) {
   );
 }
 
-function SpawnOverlay({ progress }: { progress: number }) {
+function SpawnOverlay({ progress, destination, units }: { progress: number; destination: string | null; units: UnitSystem }) {
   const percent = Math.round(progress * 100);
+  const approach = describeApproach(units);
   return (
     <div className={styles.centreCard} data-testid="spawn-overlay" role="status">
-      <span className={styles.cardTitle}>Loading the ground</span>
-      <span className={styles.cardText}>The aircraft is released once the terrain around it has arrived.</span>
+      <span className={styles.cardTitle} data-testid="spawn-title">
+        {destination === null ? 'Loading the ground' : `Flying to ${destination}`}
+      </span>
+      <span className={styles.cardText}>
+        {destination === null
+          ? 'The aircraft is released once the terrain around it has arrived.'
+          : `Loading the terrain there. You start ${approach.distance} out, ${approach.height} above the ground, heading for it.`}
+      </span>
       <span
         className={styles.progressTrack}
         role="progressbar"
@@ -175,13 +211,16 @@ const CRASH_TEXT: Record<string, string> = {
   overstress: 'The airframe was overstressed.',
 };
 
-function CrashOverlay({ reason }: { reason: string }) {
+function CrashOverlay({ reason, units }: { reason: string; units: UnitSystem }) {
   return (
     <div className={styles.crash} data-testid="crash-overlay" data-reason={reason} role="alert">
       <div className={styles.crashCard}>
         <span className={styles.crashTitle}>Crashed</span>
         <span className={styles.cardText}>{CRASH_TEXT[reason] ?? 'The aircraft crashed.'}</span>
-        <span className={styles.cardText}>Back in the air in a moment, 600 m above the same place.</span>
+        <span className={styles.cardText}>
+          {/* The engine respawns at its DEFAULT_SPAWN_AGL_M, kept equal to APPROACH_AGL_M (tests/unit/ui/approach.test.ts). */}
+          Back in the air in a moment, {formatAltitude(APPROACH_AGL_M, units).replace(' ', '\u00a0')} above the same place.
+        </span>
       </div>
     </div>
   );
@@ -236,21 +275,6 @@ function DebugReadout({ engine }: { engine: Engine }) {
       <span>{values.position}</span>
       <span>{values.sim}</span>
     </div>
-  );
-}
-
-function WarningGlyph() {
-  return (
-    <svg className={styles.glyph} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <path
-        d="M12 3 2 21h20L12 3Zm0 6v6m0 2.5v.5"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
   );
 }
 

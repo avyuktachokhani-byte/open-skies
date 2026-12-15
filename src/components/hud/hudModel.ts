@@ -1,7 +1,7 @@
 /**
  * What the HUD shows, as plain strings and tones, computed from the live telemetry. Pure (no
  * React, no DOM, no Cesium): the HUD components only lay these values out, and the unit tests
- * check them directly (tests/unit/engine/hudModel.test.ts).
+ * check them directly (tests/unit/ui/hudModel.test.ts).
  */
 import type { FlightTelemetry } from '@/engine/flight/FlightSystem';
 import {
@@ -33,8 +33,10 @@ export interface HudModel {
   /** Indicated airspeed in the chosen unit, digits only. */
   speed: string;
   speedUnit: string;
-  /** "GS 103 kt" (light aircraft) or "M 0.78" (jets above Mach 0.4). */
-  speedSecondary: string;
+  /** Ground speed with its unit, "GS 103 kt". */
+  groundSpeed: string;
+  /** "M 0.78" for jets from Mach 0.4 upwards; null otherwise. */
+  mach: string | null;
   /** Altitude above mean sea level, digits only. */
   altitude: string;
   altitudeUnit: string;
@@ -57,7 +59,7 @@ export interface HudModel {
   warnings: HudWarning[];
 }
 
-/** Jets show their Mach number instead of the ground speed from this Mach upwards. */
+/** Jets also show their Mach number from this Mach upwards. */
 const MACH_DISPLAY_FROM = 0.4;
 /** Vertical speeds smaller than this (m/s, about 100 fpm) are shown in the normal tone. */
 const VS_CALM_MS = 0.5;
@@ -120,9 +122,9 @@ const HAZARD_WARNINGS: Record<NonNullable<FlightTelemetry['hazard']>, HudWarning
 };
 
 /**
- * Active warnings, most urgent first: low altitude (the ground-proximity hazards), stall,
- * overspeed, and a note when the spawn height had to be estimated. Nothing while crashed: the
- * crash overlay says it all.
+ * Active warnings, most urgent first: low altitude (the ground-proximity hazards), stall (red
+ * when stalled, amber while the stall warner sounds), overspeed, and a note when the spawn
+ * height had to be estimated. Nothing while crashed: the crash overlay says it all.
  */
 export function hudWarnings(telemetry: FlightTelemetry, spawnEstimated: boolean): HudWarning[] {
   const warnings: HudWarning[] = [];
@@ -132,8 +134,11 @@ export function hudWarnings(telemetry: FlightTelemetry, spawnEstimated: boolean)
   if (telemetry.hazard !== null) {
     warnings.push(HAZARD_WARNINGS[telemetry.hazard]);
   }
-  if (telemetry.stalled || (telemetry.stallWarning && !telemetry.onGround)) {
+  if (telemetry.stalled) {
     warnings.push({ id: 'stall', text: 'STALL', tone: 'danger' });
+  } else if (telemetry.stallWarning && !telemetry.onGround) {
+    // The stall warner fires a few knots above the stall, like the real horn / stick shaker.
+    warnings.push({ id: 'stall', text: 'STALL WARNING', tone: 'warn' });
   }
   if (telemetry.overspeed) {
     warnings.push({ id: 'overspeed', text: 'OVERSPEED', tone: 'danger' });
@@ -152,10 +157,7 @@ export function buildHudModel(
 ): HudModel {
   const labels = unitLabels(units);
   const jet = spec.published.engine.kind === 'turbofan';
-  const speedSecondary =
-    jet && telemetry.mach >= MACH_DISPLAY_FROM
-      ? formatMach(telemetry.mach)
-      : `GS ${formatSpeed(telemetry.groundSpeedMs, units)}`;
+  const mach = jet && telemetry.mach >= MACH_DISPLAY_FROM ? formatMach(telemetry.mach) : null;
 
   const vs = telemetry.verticalSpeedMs;
   const lowAndSinking = telemetry.aglM !== null && telemetry.aglM < 300 && -vs > VS_WARN_SINK_MS;
@@ -164,7 +166,8 @@ export function buildHudModel(
   return {
     speed: formatNumber(speedInUnits(Math.max(telemetry.iasMs, 0), units)),
     speedUnit: labels.speed,
-    speedSecondary,
+    groundSpeed: `GS ${formatSpeed(Math.max(telemetry.groundSpeedMs, 0), units)}`,
+    mach,
     altitude: formatNumber(altitudeInUnits(telemetry.altMslM, units)),
     altitudeUnit: labels.altitude,
     agl:
@@ -194,7 +197,8 @@ export function sameHudModel(a: HudModel | null, b: HudModel): boolean {
   return (
     a.speed === b.speed &&
     a.speedUnit === b.speedUnit &&
-    a.speedSecondary === b.speedSecondary &&
+    a.groundSpeed === b.groundSpeed &&
+    a.mach === b.mach &&
     a.altitude === b.altitude &&
     a.altitudeUnit === b.altitudeUnit &&
     a.agl === b.agl &&
@@ -207,6 +211,6 @@ export function sameHudModel(a: HudModel | null, b: HudModel): boolean {
     flagsEqual(a.brakes, b.brakes) &&
     flagsEqual(a.spoilers, b.spoilers) &&
     a.warnings.length === b.warnings.length &&
-    a.warnings.every((warning, index) => warning.id === b.warnings[index].id)
+    a.warnings.every((warning, index) => flagsEqual(warning, b.warnings[index]) && warning.id === b.warnings[index].id)
   );
 }

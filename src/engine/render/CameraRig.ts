@@ -25,6 +25,8 @@ import type { GroundProbe } from '../world/ground';
 import {
   CHASE_VERTICAL_FOV,
   COCKPIT_VERTICAL_FOV,
+  LOOK_MAX_PITCH,
+  LOOK_MIN_PITCH,
   MAX_VERTICAL_FOV,
   MIN_COCKPIT_VERTICAL_FOV,
   ORBIT_DEFAULT_PITCH,
@@ -80,6 +82,8 @@ export class CameraRig implements EngineSubsystem {
   private targetDistanceM = this.limits.defaultM;
   private readonly look: LookState = { yaw: 0, pitch: 0 };
   private cockpitFov = COCKPIT_VERTICAL_FOV;
+  /** Neutral head pitch in the cockpit view (set by the cockpit overlay per aircraft type). */
+  private cockpitRestPitch = 0;
   private followHeading: number | null = null;
   /** While true the orbit / look angles ease back to their defaults. */
   private recentring = false;
@@ -139,6 +143,17 @@ export class CameraRig implements EngineSubsystem {
     const relative = this.targetDistanceM / previous.defaultM;
     this.targetDistanceM = clamp(relative * this.limits.defaultM, this.limits.minM, this.limits.maxM);
     this.orbit.distanceM = this.targetDistanceM;
+  }
+
+  /**
+   * Sets the neutral head pitch of the cockpit view (radians, negative looks down): the angle at
+   * which a type's panel and the view ahead both fit on screen. The present head direction keeps
+   * its offset from the neutral one; recentring returns to it.
+   */
+  setCockpitRestPitch(pitch: number): void {
+    const safe = Number.isFinite(pitch) ? clamp(pitch, LOOK_MIN_PITCH, LOOK_MAX_PITCH) : 0;
+    this.look.pitch = clamp(this.look.pitch + safe - this.cockpitRestPitch, LOOK_MIN_PITCH, LOOK_MAX_PITCH);
+    this.cockpitRestPitch = safe;
   }
 
   /** Drops the heading lag (after a spawn or teleport the camera must not swing across the sky). */
@@ -322,8 +337,8 @@ export class CameraRig implements EngineSubsystem {
   private frameCockpit(ease: number): void {
     if (this.recentring) {
       this.look.yaw += (0 - this.look.yaw) * ease;
-      this.look.pitch += (0 - this.look.pitch) * ease;
-      if (Math.abs(this.look.yaw) < 1e-3 && Math.abs(this.look.pitch) < 1e-3) {
+      this.look.pitch += (this.cockpitRestPitch - this.look.pitch) * ease;
+      if (Math.abs(this.look.yaw) < 1e-3 && Math.abs(this.look.pitch - this.cockpitRestPitch) < 1e-3) {
         this.recentring = false;
       }
     }

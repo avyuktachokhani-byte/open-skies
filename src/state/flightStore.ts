@@ -42,9 +42,9 @@ export interface FlightState {
   crash: CrashReason | null;
   /** Crashes since the engine started. */
   crashCount: number;
-  /** The player asked for the map (M). The map itself arrives in a later phase. */
+  /** The world map is open (M key, toolbar; src/components/map/WorldMap.tsx). */
   mapOpen: boolean;
-  /** The player asked for the teleport dialog (T). The dialog arrives in a later phase. */
+  /** The teleport dialog "Go anywhere" is open (T key, toolbar; src/components/teleport/TeleportDialog.tsx). */
   teleportOpen: boolean;
 }
 

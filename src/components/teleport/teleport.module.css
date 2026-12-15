@@ -1,0 +1,12 @@
+/* The teleport dialog (TeleportDialog.tsx). Tokens: src/app/globals.css. */
+
+.hint {
+  margin-bottom: 14px;
+  color: var(--color-text-dim);
+  font-size: 14px;
+}
+
+.panel {
+  min-width: 0;
+  outline: none;
+}

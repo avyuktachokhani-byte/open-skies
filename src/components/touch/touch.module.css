@@ -1,0 +1,348 @@
+/*
+ * On-screen flight controls. Two clusters anchored to the bottom corners, above the attribution
+ * line: throttle + buttons on the left, control stick + rudder on the right. Glass like the HUD,
+ * large targets (>= 44 px), no text selection, no browser gestures (touch-action: none), so a
+ * finger on a control never scrolls, zooms or selects the page.
+ *
+ * Sizes are variables so the layouts below (phone portrait, phone landscape, tablet, desktop)
+ * only change numbers.
+ */
+
+.root {
+  --tc-edge: 10px;
+  --tc-gap: 6px;
+  --tc-button-w: 54px;
+  --tc-button-h: 48px;
+  --tc-rows: 4;
+  --tc-throttle-w: 52px;
+  --tc-stick: 156px;
+  --tc-rudder-h: 48px;
+  --tc-bottom: calc(var(--safe-bottom) + var(--credits-height, 24px) + 8px);
+
+  position: absolute;
+  inset: 0;
+  /* Above the HUD readouts, under the toolbar and its panels. */
+  z-index: calc(var(--z-hud) + 1);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: none;
+  font-family: var(--font-ui);
+  color: var(--color-text);
+}
+
+.left,
+.right {
+  position: absolute;
+  bottom: var(--tc-bottom);
+  display: flex;
+  gap: var(--tc-gap);
+}
+
+.left {
+  left: calc(var(--safe-left) + var(--tc-edge));
+  align-items: stretch;
+  gap: 8px;
+}
+
+.right {
+  right: calc(var(--safe-right) + var(--tc-edge));
+  flex-direction: column;
+  align-items: center;
+}
+
+/* --- Buttons --- */
+
+.buttons {
+  display: grid;
+  grid-template-columns: repeat(2, var(--tc-button-w));
+  grid-template-rows: repeat(var(--tc-rows), var(--tc-button-h));
+  grid-auto-flow: row;
+  gap: var(--tc-gap);
+  align-content: end;
+}
+
+.button {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto auto auto;
+  place-items: center;
+  align-content: center;
+  gap: 0;
+  min-width: var(--touch-target);
+  min-height: var(--touch-target);
+  padding: 2px;
+  border: 1px solid var(--color-panel-border);
+  border-radius: var(--radius-small);
+  background: var(--color-panel);
+  -webkit-backdrop-filter: var(--panel-blur);
+  backdrop-filter: var(--panel-blur);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  color: var(--color-text);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color 80ms ease,
+    border-color 80ms ease,
+    transform 80ms ease;
+}
+
+.button:active,
+.button[data-held='true'] {
+  background: rgba(76, 194, 255, 0.28);
+  border-color: var(--color-accent);
+  transform: scale(0.96);
+}
+
+.button[aria-pressed='true'] {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.button[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.button[aria-disabled='true']:active {
+  background: var(--color-panel);
+  border-color: var(--color-panel-border);
+  transform: none;
+}
+
+.button:focus-visible,
+.throttleTrack:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.buttonIcon {
+  display: grid;
+  place-items: center;
+  height: 20px;
+}
+
+.buttonIcon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.buttonCaption {
+  margin-top: 2px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--color-text-dim);
+}
+
+.button[aria-pressed='true'] .buttonCaption {
+  color: var(--color-accent);
+}
+
+.buttonValue {
+  margin-top: 1px;
+  max-width: 100%;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- Throttle --- */
+
+.throttle {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  justify-items: center;
+  gap: 4px;
+  width: var(--tc-throttle-w);
+}
+
+.throttleTrack {
+  --throttle: 0;
+  --handle-h: 34px;
+
+  position: relative;
+  width: 100%;
+  min-height: 120px;
+  border: 1px solid var(--color-panel-border);
+  border-radius: var(--radius);
+  background: var(--color-panel);
+  -webkit-backdrop-filter: var(--panel-blur);
+  backdrop-filter: var(--panel-blur);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  overflow: hidden;
+  cursor: ns-resize;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+/* The filled part of the track, up to the handle's centre. */
+.throttleFill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(var(--handle-h) / 2 + var(--throttle) * (100% - var(--handle-h)));
+  background: linear-gradient(to top, rgba(76, 194, 255, 0.42), rgba(76, 194, 255, 0.16));
+}
+
+.throttleHandle {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: calc(var(--throttle) * (100% - var(--handle-h)));
+  height: var(--handle-h);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-small);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+.throttleHandle::after {
+  content: '%';
+  margin-left: 1px;
+  font-size: 9px;
+}
+
+.throttleLabel {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--color-text-dim);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+/* --- Control stick --- */
+
+.stick {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--tc-stick);
+  height: var(--tc-stick);
+  border-radius: 50%;
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.stick[data-held='true'] {
+  cursor: grabbing;
+}
+
+.stickBase {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--color-panel-border);
+  border-radius: 50%;
+  background:
+    linear-gradient(var(--color-panel-border), var(--color-panel-border)) center / 1px 70% no-repeat,
+    linear-gradient(var(--color-panel-border), var(--color-panel-border)) center / 70% 1px no-repeat,
+    radial-gradient(circle, rgba(10, 14, 20, 0.5) 0 34%, rgba(10, 14, 20, 0.72) 35% 100%);
+  -webkit-backdrop-filter: var(--panel-blur);
+  backdrop-filter: var(--panel-blur);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3);
+}
+
+.stick[data-held='true'] .stickBase {
+  border-color: rgba(76, 194, 255, 0.6);
+}
+
+.stickKnob {
+  width: 40%;
+  height: 40%;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 35%, rgba(120, 210, 255, 0.95), rgba(40, 130, 190, 0.95));
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+  /* Springs back to the centre when released (the transform is written while dragging). */
+  transition: transform 140ms ease-out;
+  pointer-events: none;
+}
+
+.stick[data-held='true'] .stickKnob {
+  transition: none;
+}
+
+/* --- Rudder --- */
+
+.rudder {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--tc-gap);
+  width: var(--tc-stick);
+}
+
+.rudderButton {
+  height: var(--tc-rudder-h);
+  grid-template-columns: auto auto;
+  grid-template-rows: none;
+  gap: 4px;
+}
+
+/* --- Tablets and large screens: larger targets --- */
+
+@media (min-width: 721px) and (min-height: 621px) {
+  .root {
+    --tc-edge: 16px;
+    --tc-gap: 8px;
+    --tc-button-w: 64px;
+    --tc-button-h: 56px;
+    --tc-throttle-w: 60px;
+    --tc-stick: 188px;
+    --tc-rudder-h: 52px;
+  }
+
+  .buttonIcon svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .buttonCaption {
+    font-size: 10px;
+  }
+}
+
+/* --- Phones held sideways: short screen, the clusters get lower --- */
+
+@media (max-height: 620px) {
+  .root {
+    --tc-edge: 8px;
+    --tc-gap: 5px;
+    --tc-button-w: 52px;
+    --tc-button-h: 44px;
+    --tc-throttle-w: 48px;
+    --tc-stick: 132px;
+    --tc-rudder-h: 44px;
+  }
+
+  .buttonValue {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stickKnob,
+  .button {
+    transition: none;
+  }
+}

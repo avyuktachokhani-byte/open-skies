@@ -295,3 +295,22 @@ export const AIRCRAFT_MODEL_CREDITS: Record<AircraftId, AircraftModelCredit> = {
     ],
   },
 };
+
+/**
+ * The cockpit interiors drawn in first-person view (src/engine/render/cockpit) are ours too: no
+ * third-party cockpit was used. Each layout file lists the manuals, airport-planning documents,
+ * manufacturer descriptions and photographs its layout and proportions come from.
+ */
+export const OWN_COCKPIT_NOTICE =
+  'Cockpit interiors are original procedural models by the Open Skies project, laid out from published manuals, ' +
+  'airport-planning documents, manufacturer flight-deck descriptions and photographs of each type. Their instruments ' +
+  'are drawn live from the simulation.';
+
+export const AIRCRAFT_COCKPIT_CREDITS: Record<AircraftId, string> = {
+  c172s: 'Cockpit modelled by the Open Skies project: classic six-pack panel, from the Cessna 172S Information Manual.',
+  da62: 'Cockpit modelled by the Open Skies project: Garmin G1000 NXi panel, from Diamond DA62 product material and the DA 62 AFM.',
+  a320neo:
+    'Flight deck modelled by the Open Skies project: six display units, FCU and sidesticks, from the A320 FCOM, Airbus airport-planning data and the FlyByWire A32NX documentation.',
+  b789: 'Flight deck modelled by the Open Skies project: five large displays, MCP and control columns, from Boeing airport-planning data and Boeing / FlightGlobal flight-deck descriptions.',
+  a359: 'Flight deck modelled by the Open Skies project: six 15-inch displays, FCU and sidesticks, from Airbus airport-planning data and published A350 flight-deck descriptions.',
+};

@@ -20,6 +20,41 @@ import { AIRCRAFT_IDS } from '@/sim/types';
 export const SETTINGS_VERSION = 1;
 export const SETTINGS_STORAGE_KEY = 'open-skies.settings';
 
+/** When the on-screen flight controls are shown (settings `touchControls`). */
+export const TOUCH_CONTROLS_CHOICES = ['auto', 'always', 'never'] as const;
+export type TouchControlsChoice = (typeof TOUCH_CONTROLS_CHOICES)[number];
+
+/**
+ * Sound settings (settings `audio`). Volumes are 0..1 gains; the effective gain of a group is
+ * `muted ? 0 : master * group`.
+ *   engine       engine / propeller / fan noise
+ *   environment  wind and air noise
+ *   warnings     stall horn, ground-proximity and other alerts
+ */
+export interface AudioSettings {
+  master: number;
+  engine: number;
+  environment: number;
+  warnings: number;
+  muted: boolean;
+}
+
+export const DEFAULT_AUDIO: AudioSettings = { master: 0.8, engine: 0.8, environment: 0.6, warnings: 1, muted: false };
+
+const volume = (fallback: number) =>
+  z
+    .number()
+    .transform((value) => Math.min(Math.max(value, 0), 1))
+    .catch(fallback);
+
+const audioSchema = z.object({
+  master: volume(DEFAULT_AUDIO.master),
+  engine: volume(DEFAULT_AUDIO.engine),
+  environment: volume(DEFAULT_AUDIO.environment),
+  warnings: volume(DEFAULT_AUDIO.warnings),
+  muted: z.boolean().catch(DEFAULT_AUDIO.muted),
+});
+
 const settingsSchema = z.object({
   /** Graphics quality tier, or 'auto' to let the engine hold the frame-rate target. */
   graphicsQuality: z.enum(QUALITY_CHOICES).catch('auto'),
@@ -40,6 +75,10 @@ const settingsSchema = z.object({
     .catch({}),
   /** Frame-rate / quality / position readout in the HUD. */
   showDebug: z.boolean().catch(false),
+  /** On-screen flight controls: 'auto' = on touch devices only; 'always' / 'never' override that. */
+  touchControls: z.enum(TOUCH_CONTROLS_CHOICES).catch('auto'),
+  /** Sound: volumes 0..1 per group and a mute switch (read by the sound engine, src/engine/audio/). */
+  audio: audioSchema.catch(DEFAULT_AUDIO),
 });
 
 export type Settings = z.infer<typeof settingsSchema>;
@@ -131,6 +170,11 @@ function persist(): void {
 export function updateSettings(patch: Partial<Settings>): void {
   settingsStore.setState(patch);
   persist();
+}
+
+/** Changes some of the sound settings (the rest of `audio` is kept) and saves them. */
+export function updateAudio(patch: Partial<AudioSettings>): void {
+  updateSettings({ audio: { ...settingsStore.getState().audio, ...patch } });
 }
 
 /**

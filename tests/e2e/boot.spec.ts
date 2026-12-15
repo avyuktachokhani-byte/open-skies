@@ -92,7 +92,8 @@ test.describe('fixture world (no network)', () => {
 
     await waitUntilReady(page);
     await expect(page.getByTestId('loading-overlay')).toBeHidden();
-    await expect(page.locator('canvas')).toHaveCount(1);
+    // One WebGL canvas; the minimap (src/components/map) draws on a 2D canvas of its own.
+    await expect(page.locator('canvas:not([data-testid="minimap-canvas"])')).toHaveCount(1);
 
     const state = await page.evaluate(() => ({
       mode: window.__openSkies?.worldMode,

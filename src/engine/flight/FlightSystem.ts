@@ -114,6 +114,20 @@ export interface FlightTelemetry extends Telemetry {
   flightTimeS: number;
 }
 
+/**
+ * Fills `env.windNED` (air-mass velocity, m/s NED) and `env.turbulence` (0..1) for the aircraft at a
+ * geodetic position (radians, ellipsoidal metres; `aglM` null when the ground is unknown) and
+ * simulated time `timeS`. Installed with `setAirMass` (the weather system); none = still air.
+ */
+export type AirMassSource = (
+  latRad: number,
+  lonRad: number,
+  heightM: number,
+  aglM: number | null,
+  timeS: number,
+  env: Environment,
+) => void;
+
 export const DEFAULT_SPAWN_AGL_M = 600;
 /** Simulated seconds the crash overlay stays up before the respawn. */
 export const CRASH_OVERLAY_S = 2.5;
@@ -230,6 +244,7 @@ export class FlightSystem implements EngineSubsystem {
   private model: FlightModel;
   private handling: HandlingMode;
   private readonly env: Environment = { windNED: [0, 0, 0], turbulence: 0, ground: null, isaDeltaK: 0 };
+  private airMass: AirMassSource | null = null;
   private readonly input: ControlInput = createControlInput();
 
   private readonly previousPos: Vec3 = [0, 0, 0];
@@ -530,6 +545,7 @@ export class FlightSystem implements EngineSubsystem {
       this.refreshGround();
     }
 
+    this.updateAirMass(this.geodetic.lat, this.geodetic.lon, this.geodetic.height, state.time);
     this.model.step(dt, this.controls.toInput(this.input), this.env, this.handling);
     this.stepIndex += 1;
 
@@ -598,6 +614,33 @@ export class FlightSystem implements EngineSubsystem {
   // ---------------------------------------------------------------------------------------
   // Ground and collision
   // ---------------------------------------------------------------------------------------
+
+  /**
+   * Sets the wind and turbulence the flight model flies in (see `AirMassSource`); null = still air.
+   * Takes effect from the next simulation step.
+   */
+  setAirMass(source: AirMassSource | null): void {
+    this.airMass = source;
+    if (source === null) {
+      this.env.windNED[0] = 0;
+      this.env.windNED[1] = 0;
+      this.env.windNED[2] = 0;
+      this.env.turbulence = 0;
+    }
+  }
+
+  /** The air-mass velocity (m/s NED) the aircraft is flying in. Read, never write. */
+  get windNED(): Readonly<Vec3> {
+    return this.env.windNED;
+  }
+
+  private updateAirMass(latRad: number, lonRad: number, heightM: number, timeS: number): void {
+    if (this.airMass === null) {
+      return;
+    }
+    const aglM = this.lastSurfaceHeightM === null ? null : heightM - this.lastSurfaceHeightM;
+    this.airMass(latRad, lonRad, heightM, aglM, timeS, this.env);
+  }
 
   private readGeodetic(): void {
     const { pos } = this.model.state;
@@ -815,6 +858,8 @@ export class FlightSystem implements EngineSubsystem {
     const lonRad = lonDeg * DEG_TO_RAD;
     this.env.ground = this.ground.groundPlane(latRad, lonRad, this.planeRadiusM, altM + GROUND_HEADROOM_M);
     this.lastSurfaceHeightM = this.env.ground === null ? null : this.env.ground.height;
+    // The aircraft starts moving with the air mass, so the wind must be known before the reset.
+    this.updateAirMass(latRad, lonRad, altM, this.model.state.time);
     const altMslM = altM - geoidUndulation(latDeg, lonDeg);
     const levers = this.model.reset(
       { latDeg, lonDeg, altM, headingDeg, speedMs: cruiseSafeSpeedMs(this.model.spec, altMslM), onGround: false },
@@ -829,6 +874,7 @@ export class FlightSystem implements EngineSubsystem {
     const lonRad = lonDeg * DEG_TO_RAD;
     this.env.ground = this.ground.groundPlane(latRad, lonRad, this.planeRadiusM, surfaceM + GROUND_HEADROOM_M);
     this.lastSurfaceHeightM = surfaceM;
+    this.updateAirMass(latRad, lonRad, surfaceM, this.model.state.time);
     const levers = this.model.reset(
       { latDeg, lonDeg, altM: surfaceM, headingDeg, speedMs: 0, onGround: true },
       this.env,

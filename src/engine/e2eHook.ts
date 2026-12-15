@@ -16,6 +16,10 @@ import { flightStore, type ModelStatus, type SpawnPhase, type ViewMode } from '@
 import { worldStore } from '@/state/worldStore';
 import type { Engine, EngineSubsystem } from './Engine';
 import type { FlightTelemetry, SpawnRequest, SpawnResult } from './flight/FlightSystem';
+import type { GamepadInfo } from './input/gamepad';
+import type { GamepadPressAction } from './input/gamepadMapping';
+import type { TouchInputState } from './input/touch';
+import type { CockpitAlignment, CockpitState } from './render/cockpit/CockpitSystem';
 import type { WorldMode } from './world/modes';
 import { TerrariumTerrainSource, terrariumTileUrl } from './world/terrain/sources';
 import { loadTerrariumTile } from './world/terrain/terrariumLoader';
@@ -121,6 +125,16 @@ export interface E2EView {
   look: { yawDeg: number; pitchDeg: number };
 }
 
+export interface E2EGamepadState {
+  supported: boolean;
+  /** False while a menu is open (readings are made but not applied). */
+  enabled: boolean;
+  pads: GamepadInfo[];
+  /** Combined, shaped reading of every pad at the last poll. */
+  reading: { pitch: number; roll: number; yaw: number; throttleRate: number; brake: boolean; trim: number; held: string[] };
+  lastPressed: GamepadPressAction | 'brake' | null;
+}
+
 export interface OpenSkiesE2E {
   /** True once the engine is rendering and the first view has finished loading. */
   readonly ready: boolean;
@@ -187,6 +201,12 @@ export interface OpenSkiesE2E {
   readonly state: E2EFlightState;
   /** What the cameras are doing. */
   readonly view: E2EView;
+  /**
+   * The cockpit overlay: whether it is created / shown, what its instruments last painted, its
+   * moving parts, and how exactly its camera matches Cesium's (`alignment`, null before the first
+   * cockpit frame).
+   */
+  readonly cockpit: CockpitState & { alignment: CockpitAlignment | null };
   /** Present control positions (keyboard and held values combined). */
   readonly controls: Required<E2EControls>;
   /** Holds controls at the given positions until changed (stick, rudder and brake add to the keyboard). */
@@ -210,6 +230,10 @@ export interface OpenSkiesE2E {
    * 3D model is on screen and the globe has no tiles left to load; false after `timeoutMs`.
    */
   waitForScenery(timeoutMs?: number): Promise<boolean>;
+  /** What the on-screen controls hold (input/touch.ts), and whether they are taking input. */
+  readonly touch: TouchInputState & { enabled: boolean };
+  /** Game controllers: the connected pads, their combined reading and the last button action. */
+  readonly gamepad: E2EGamepadState;
   /** Uncaught errors, unhandled rejections and engine failures seen since the hook was installed. */
   readonly errors: string[];
 }
@@ -462,6 +486,9 @@ export function installE2EHook(engine: Engine): { api: OpenSkiesE2E; uninstall: 
     get view() {
       return describeView(engine);
     },
+    get cockpit() {
+      return { ...engine.cockpit.state, alignment: engine.cockpit.alignment() };
+    },
     get controls() {
       const controls = engine.controls;
       return {
@@ -546,6 +573,20 @@ export function installE2EHook(engine: Engine): { api: OpenSkiesE2E; uninstall: 
         };
         check();
       });
+    },
+    get touch() {
+      return { ...engine.touch.state, enabled: engine.touch.isEnabled };
+    },
+    get gamepad() {
+      const status = engine.gamepad.status.getState();
+      const reading = engine.gamepad.current;
+      return {
+        supported: status.supported,
+        enabled: status.enabled,
+        pads: status.pads,
+        reading: { ...reading, held: [...reading.held] },
+        lastPressed: engine.gamepad.lastPressed,
+      };
     },
     errors,
   };

@@ -36,7 +36,10 @@ function eastOf(lonDeg: number): number {
 async function expectClean(page: Page, watch: Watch): Promise<void> {
   expect(watch.problems.consoleErrors).toEqual([]);
   expect(watch.problems.pageErrors).toEqual([]);
-  expect(watch.problems.badResponses).toEqual([]);
+  // Building tile downloads for tiles the aircraft has left (in the live world, the default
+  // start's tiles after the spawn) are cancelled on purpose (net::ERR_ABORTED), as in
+  // buildings.spec.ts; nothing else may fail.
+  expect(watch.problems.badResponses.filter((line) => !line.startsWith('net::ERR_ABORTED https://tiles.openfreemap.org/'))).toEqual([]);
   expect(await page.evaluate(() => window.__openSkies?.errors ?? ['hook missing'])).toEqual([]);
 }
 

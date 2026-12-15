@@ -35,13 +35,24 @@
  *   engine.setView(v) / toggleView()      'external' (chase camera) | 'cockpit' (first person at the
  *   engine.view                           pilot's eye, own aircraft hidden).
  *   engine.setHandlingMode(m)             'assisted' | 'realistic'.
+ *   engine.setKeyboardEnabled(b)          false while a menu / dialog is open (keys stop flying the
+ *                                         aircraft, held keys are released); true again after.
  *   engine.controls                       ControlState, for on-screen controls and gamepads:
  *                                         setStick(pitch, roll), setRudder(yaw), setBrake(0..1),
  *                                         setTrim(-1..1), setThrottle / adjustThrottle, stepFlaps(+-1)
  *                                         / setFlapIndex, toggleGear / setGear, toggleSpoilers /
  *                                         setSpoiler, toggleParkingBrake / setParkingBrake, and the
  *                                         matching getters (pitch, roll, yaw, throttle, brake, ...).
+ *   engine.performAction(a)               what a one-shot key does ('flapsDown', 'gear', 'view', 'map',
+ *                                         'pause'...; input/bindings.ts PressAction), for buttons.
+ *   engine.touch                          the on-screen controls' held stick / rudder / brake
+ *                                         (input/touch.ts); src/components/touch/ drives it.
+ *   engine.gamepad                        game controllers (input/gamepad.ts, layout in
+ *                                         input/gamepadMapping.ts); .status is a store of the
+ *                                         connected pads, .current the combined reading.
  *   engine.cameras.recentre()             chase camera back behind the aircraft / look ahead again.
+ *   engine.cockpit                        the cockpit interior drawn over the world in 'cockpit' view
+ *                                         (render/cockpit/CockpitSystem.ts): .state, .alignment().
  *   engine.applySettings(patch)           graphicsQuality, handlingMode, invertPitch, keyBindings,
  *                                         aircraft: applies whichever of them are present.
  *   engine.flight.spec                    AircraftSpec of the current type (flap labels, gear type...).
@@ -54,12 +65,23 @@
  *                                         engine.aircraft.model is the Cesium.Model (null while loading).
  *   engine.setRealtime(b)                 false: frames render but simulated time only moves through
  *                                         advance() (tests); true: normal.
+ *   engine.sky                            time of day (world/sky/SkySystem.ts): setRealTime(b),
+ *                                         setLocalTime(date, minutes), setInstant(ms), sunElevationDeg;
+ *                                         state for the UI in environmentStore.
+ *   engine.weather                        weather (world/weather/WeatherSystem.ts): setPreset(id)
+ *                                         'clear' | 'scattered' | 'overcast' | 'haze'; wind feeds the
+ *                                         flight model.
+ *   engine.audio.status                   the sound engine (audio/AudioSystem.ts); volumes and mute
+ *                                         come from settingsStore.audio.
+ *   engine.multiplayer                    rooms, the other players' aircraft and name tags, chat,
+ *                                         "fly to friend" (net/MultiplayerSystem.ts); state for the UI
+ *                                         in multiplayerStore.
  *
  * Tests reach all of this through window.__openSkies (e2eHook.ts, only with ?e2e=1).
  *
  * Store writes: flightStore { aircraftId, modelStatus, handlingMode, view, paused, spawn, crash,
  * crashCount, mapOpen, teleportOpen }; worldStore as before. The keys M and T only toggle
- * `mapOpen` / `teleportOpen`; the map and the teleport dialog belong to a later phase.
+ * `mapOpen` / `teleportOpen`; the map and the teleport dialog are React (src/components/search/GoAnywhere.tsx).
  */
 import type { KeyBindingOverrides, PressAction } from './input/bindings';
 import { NO_E2E, parseE2EFlags, type E2EFlags } from '@/lib/config';
@@ -77,12 +99,21 @@ import {
   type SpawnResult,
 } from './flight/FlightSystem';
 import { ControlState } from './input/controls';
+import { DirectInputMixer } from './input/directInput';
+import { GamepadInput } from './input/gamepad';
 import { KeyboardInput } from './input/keyboard';
+import { TouchInput } from './input/touch';
 import { FIXED_DT, FixedStepLoop, MAX_FRAME_DT } from './loop';
+import { AudioSystem } from './audio/AudioSystem';
+import { MultiplayerSystem } from './net/MultiplayerSystem';
 import { AircraftRenderer } from './render/AircraftRenderer';
 import { CameraRig } from './render/CameraRig';
+import { CockpitSystem } from './render/cockpit/CockpitSystem';
 import { World } from './world/World';
 import type { QualityChoice } from './world/quality';
+import { SkySystem } from './world/sky/SkySystem';
+import { installEnvironmentE2E } from './world/sky/environmentE2E';
+import { WeatherSystem } from './world/weather/WeatherSystem';
 import { createViewer, type WorldViewer } from './world/viewer';
 
 export interface EngineSubsystem {
@@ -180,16 +211,34 @@ export class Engine {
   readonly loop = new FixedStepLoop();
   /** The pilot's controls (see the API notes at the top of this file). */
   readonly controls = new ControlState();
+  /** Game controllers (input/gamepad.ts): polled every frame, hot-plug, several at once. */
+  readonly gamepad: GamepadInput;
+  /** The on-screen flight controls' held positions (input/touch.ts; UI in src/components/touch/). */
+  readonly touch: TouchInput;
   readonly flight: FlightSystem;
   /** The player's aircraft as drawn in the external view. */
   readonly aircraft: AircraftRenderer;
   readonly cameras: CameraRig;
+  /** The cockpit interior (three.js overlay), shown in the 'cockpit' view. */
+  readonly cockpit: CockpitSystem;
+  /** Clouds, visibility and wind. */
+  readonly weather: WeatherSystem;
+  /** Time of day and the look of the air. */
+  readonly sky: SkySystem;
+  /** Engine, wind and warning sounds. */
+  readonly audio: AudioSystem;
+  /** Rooms, other players, chat (net/MultiplayerSystem.ts). */
+  readonly multiplayer: MultiplayerSystem;
   /** The `window.__openSkies` object when the page was opened with `?e2e=1`, else null. */
   readonly e2e: OpenSkiesE2E | null;
   /** Smoothed frame timing (debug readout). Mutated in place every frame. */
   readonly stats: EngineFrameStats = { fps: 0, frameMs: 0, busyMs: 0 };
 
   private readonly keyboard: KeyboardInput;
+  /** Adds up what the touch stick and the gamepads hold (input/directInput.ts). */
+  private readonly directInput: DirectInputMixer;
+  /** Stops the keyboard listening; null while it is not attached (see `setKeyboardEnabled`). */
+  private detachKeyboard: (() => void) | null = null;
   private readonly firstSpawn: SpawnRequest;
   /** False while tests drive the clock themselves with `advance` (see `setRealtime`). */
   private realtime = true;
@@ -231,6 +280,13 @@ export class Engine {
     this.keyboard = new KeyboardInput(this.controls, (action) => this.onKeyAction(action));
     this.keyboard.setInvertPitch(settings.invertPitch ?? false);
     this.keyboard.setBindings(settings.keyBindings ?? {});
+    this.directInput = new DirectInputMixer(this.controls);
+    this.touch = new TouchInput(this.directInput);
+    this.gamepad = new GamepadInput({
+      mixer: this.directInput,
+      controls: this.controls,
+      onPress: (action) => this.performAction(action),
+    });
     this.aircraft = new AircraftRenderer(this.viewer.scene, this.flight);
     this.aircraft.setAircraft(aircraftId);
     this.cameras = new CameraRig(this.viewer.camera, this.viewer.canvas, this.flight, this.world.ground);
@@ -239,24 +295,68 @@ export class Engine {
     // Producers before consumers; the cameras run last (see EngineSubsystem).
     this.register({
       name: 'input',
-      fixedStep: (dt) =>
+      fixedStep: (dt) => {
         this.keyboard.update(dt, {
           iasMs: this.flight.telemetry.iasMs,
           referenceSpeedMs: keyboardReferenceSpeedMs(this.flight.spec),
           handlingMode: this.flight.handlingMode,
-        }),
+        });
+        this.touch.step(dt);
+        this.gamepad.step(dt);
+        this.directInput.apply();
+      },
+      // Every frame, also while paused: Start on a gamepad must be able to resume.
+      frame: () => this.gamepad.poll(),
     });
     this.register(this.flight);
     this.register(this.aircraft);
     this.register(this.cameras);
+    // After the cameras: the cockpit is drawn from the eye point and head direction they set.
+    this.cockpit = new CockpitSystem({
+      viewer: this.viewer,
+      flight: this.flight,
+      cameras: this.cameras,
+      controls: this.controls,
+      quality: this.world.quality,
+    });
+    this.register(this.cockpit);
+    // The weather and the sky follow the camera the cameras just placed.
+    this.weather = new WeatherSystem({
+      world: this.world,
+      camera: this.viewer.camera,
+      aircraft: this.flight.worldFocus,
+      // Tests fly scripted paths in still air; environment.spec.ts switches the wind on.
+      windEnabled: !e2e.enabled,
+    });
+    this.flight.setAirMass(this.weather.airMass);
+    this.register(this.weather);
+    this.sky = new SkySystem({
+      viewer: this.viewer,
+      quality: this.world.quality,
+      weather: this.weather,
+      aircraft: this.flight.worldFocus,
+    });
+    this.register(this.sky);
+    this.audio = new AudioSystem({ flight: this.flight, isPaused: () => this.paused, view: () => this.view });
+    this.register(this.audio);
+    // Last: it places the other players' name tags with the camera the systems above have set.
+    this.multiplayer = new MultiplayerSystem({
+      viewer: this.viewer,
+      flight: this.flight,
+      ground: this.world.ground,
+      simTimeS: () => this.simTime,
+    });
+    this.register(this.multiplayer);
 
     // Look at the place the first spawn will be while the world decides what it is made of.
     this.firstSpawn = defaultSpawn(e2e.enabled && e2e.world === 'fixture');
     this.flight.stage(this.firstSpawn);
     this.world.setFocus(this.flight.worldFocus);
 
+    this.setKeyboardEnabled(true);
     this.cleanups.push(
-      this.keyboard.attach(window),
+      () => this.setKeyboardEnabled(false),
+      this.gamepad.attach(window),
       this.cameras.attach(),
       this.flight.onSpawn(() => this.cameras.snap()),
       // The terrain under the aircraft was replaced (open world <-> offline globe): put the
@@ -288,7 +388,17 @@ export class Engine {
     if (e2e.enabled) {
       const hook = installE2EHook(this);
       this.e2e = hook.api;
-      this.cleanups.push(hook.uninstall);
+      this.cleanups.push(
+        hook.uninstall,
+        installEnvironmentE2E(hook.api, {
+          viewer: this.viewer,
+          sky: this.sky,
+          weather: this.weather,
+          audio: this.audio,
+          modelWindNED: () => this.flight.windNED,
+        }),
+      );
+      this.cleanups.push(this.multiplayer.installE2E(hook.api));
     } else {
       this.e2e = null;
     }
@@ -380,6 +490,7 @@ export class Engine {
     this.flight.setAircraft(id);
     this.aircraft.setAircraft(id);
     this.cameras.setAircraftRadius(this.aircraft.boundingRadiusM);
+    this.cockpit.setAircraft(id);
   }
 
   get view(): ViewMode {
@@ -390,6 +501,7 @@ export class Engine {
   setView(view: ViewMode): void {
     this.cameras.setMode(view);
     this.aircraft.setVisible(view === 'external');
+    this.cockpit.setActive(view === 'cockpit');
     flightStore.setState({ view });
   }
 
@@ -399,6 +511,26 @@ export class Engine {
 
   setHandlingMode(mode: HandlingMode): void {
     this.flight.setHandlingMode(mode);
+  }
+
+  /**
+   * false while a menu or dialog is open, so typing there cannot fly the aircraft: the keyboard
+   * stops listening and every held key is released. true (the default) listens again.
+   * The gamepads and the on-screen controls follow the same switch (they let go while off).
+   */
+  setKeyboardEnabled(enabled: boolean): void {
+    this.gamepad.setEnabled(enabled);
+    this.touch.setEnabled(enabled);
+    if (enabled && this.detachKeyboard === null && !this.isDisposed) {
+      this.detachKeyboard = this.keyboard.attach(window);
+    } else if (!enabled && this.detachKeyboard !== null) {
+      this.detachKeyboard();
+      this.detachKeyboard = null;
+    }
+  }
+
+  get keyboardEnabled(): boolean {
+    return this.detachKeyboard !== null;
   }
 
   /** Applies whichever settings are present in `settings`. */
@@ -504,6 +636,14 @@ export class Engine {
     }
     worldStore.setState(INITIAL_WORLD_STATE);
     flightStore.setState(INITIAL_FLIGHT_STATE);
+  }
+
+  /**
+   * Does what a one-shot key does (flaps, gear, view, map, pause...): the on-screen buttons and
+   * gamepad buttons call this, so every device behaves the same (e.g. the gear's ground lock).
+   */
+  performAction(action: PressAction): void {
+    this.onKeyAction(action);
   }
 
   /** One-shot key actions (see src/engine/input/bindings.ts). */

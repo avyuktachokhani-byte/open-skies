@@ -1,0 +1,794 @@
+/*
+ * Main menu and pause menu. The main menu is a large glass panel over the running world; the
+ * pause menu a small one. Both stay clear of the attribution line (--credits-height).
+ */
+
+.layer {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-overlay);
+  display: grid;
+  /* One track the size of the layer, so wide content can never push the panel off screen. */
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  place-items: center;
+  padding: calc(var(--safe-top) + 20px) calc(var(--safe-right) + 20px)
+    calc(var(--safe-bottom) + var(--credits-height, 40px) + 10px) calc(var(--safe-left) + 20px);
+  background: radial-gradient(130% 100% at 50% 40%, rgba(3, 6, 10, 0.2), rgba(3, 6, 10, 0.62));
+  animation: fadeIn 200ms ease-out;
+}
+
+.layer[hidden] {
+  display: none;
+}
+
+.menu {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(1120px, 100%);
+  height: min(940px, 100%);
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-panel-border);
+  border-radius: 16px;
+  background: var(--color-panel-strong);
+  -webkit-backdrop-filter: var(--panel-blur);
+  backdrop-filter: var(--panel-blur);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.5);
+  outline: none;
+  animation: rise 220ms ease-out;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* --- Header: wordmark, steps, actions --- */
+
+.header {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 22px;
+  border-bottom: 1px solid var(--color-panel-border);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--color-accent);
+}
+
+.wordmark {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--color-text);
+  white-space: nowrap;
+}
+
+.steps {
+  justify-self: center;
+}
+
+.stepList {
+  display: flex;
+  gap: 4px;
+  list-style: none;
+}
+
+.stepButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--touch-target);
+  padding: 0 14px 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-text-dim);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.stepButton:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--color-text);
+}
+
+.stepButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.stepButton[aria-current='step'] {
+  background: rgba(76, 194, 255, 0.14);
+  color: var(--color-text);
+}
+
+.stepNumber {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 50%;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.stepButton[aria-current='step'] .stepNumber {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.stepButton[data-done='true'] .stepNumber {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.headerActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+/* --- Body --- */
+
+.body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 22px 24px 26px;
+  scroll-padding-top: 12px;
+}
+
+.stepHeading {
+  margin-bottom: 12px;
+  font-size: 20px;
+  font-weight: 650;
+}
+
+.stepHint {
+  color: var(--color-text-dim);
+  font-size: 14px;
+}
+
+/* --- Step 1: aircraft --- */
+
+.aircraftStep {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.aircraftCards {
+  display: grid;
+  gap: 8px;
+}
+
+.aircraftCard {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 84px;
+  padding: 8px 12px 8px 8px;
+  border: 1px solid var(--color-panel-border);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.aircraftCard:hover {
+  border-color: rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.aircraftCard[aria-checked='true'] {
+  border-color: var(--color-accent);
+  background: rgba(76, 194, 255, 0.12);
+  box-shadow: inset 0 0 0 1px var(--color-accent);
+}
+
+.aircraftThumb {
+  display: block;
+  width: 132px;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-small);
+  background: #dde1e6;
+  object-fit: cover;
+}
+
+.aircraftText {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.aircraftName {
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.aircraftCategory {
+  font-size: 13px;
+  color: var(--color-text-dim);
+}
+
+.aircraftHeadline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin-top: 4px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.headlineLabel {
+  color: var(--color-text-dim);
+}
+
+.aircraftDetails {
+  position: sticky;
+  top: 0;
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--color-panel-border);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.detailThumb {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-small);
+  background: #dde1e6;
+  object-fit: cover;
+}
+
+.detailName {
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.detailMaker {
+  margin-top: -6px;
+  font-size: 14px;
+  color: var(--color-text-dim);
+}
+
+.specTable {
+  display: grid;
+  gap: 0;
+  font-size: 14px;
+}
+
+.specRow {
+  display: grid;
+  grid-template-columns: 9.5em minmax(0, 1fr);
+  gap: 12px;
+  padding: 6px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.specRow dt {
+  color: var(--color-text-dim);
+}
+
+.specRow dd {
+  font-variant-numeric: tabular-nums;
+}
+
+.sources {
+  font-size: 13px;
+  color: var(--color-text-dim);
+}
+
+.sources summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--touch-target);
+  cursor: pointer;
+}
+
+.sources ul {
+  display: grid;
+  gap: 6px;
+  padding-left: 18px;
+}
+
+.sources a {
+  color: var(--color-accent);
+  overflow-wrap: anywhere;
+}
+
+.aircraftList {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+}
+
+.handling {
+  display: grid;
+  gap: 8px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.handlingExplanation {
+  font-size: 14px;
+  color: var(--color-text-dim);
+}
+
+/* --- Step 2: location --- */
+
+.locationStep {
+  display: grid;
+  gap: 16px;
+}
+
+.locationIntro {
+  display: grid;
+  gap: 4px;
+}
+
+.locationIntro .stepHeading {
+  margin-bottom: 0;
+}
+
+.chosen {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--color-accent);
+  border-radius: 0 var(--radius-small) var(--radius-small) 0;
+  background: rgba(76, 194, 255, 0.08);
+  font-size: 14px;
+  color: var(--color-text-dim);
+}
+
+.chosen strong {
+  color: var(--color-text);
+}
+
+.searchSlot {
+  display: grid;
+}
+
+.specialPlaces {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+}
+
+.regionJump {
+  position: sticky;
+  top: -22px;
+  z-index: 1;
+  display: flex;
+  gap: 6px;
+  margin: 0 -24px;
+  padding: 8px 24px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--color-panel-border);
+  background: rgb(12, 17, 24);
+  box-shadow: 0 10px 14px -10px rgba(0, 0, 0, 0.7);
+}
+
+.regionChip {
+  flex: none;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--color-panel-border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--color-text);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.regionChip:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.regions {
+  display: grid;
+  gap: 22px;
+}
+
+.region {
+  display: grid;
+  gap: 10px;
+  scroll-margin-top: 56px;
+}
+
+.regionTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-text-dim);
+}
+
+.regionCount {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0;
+}
+
+.landmarkGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 8px;
+  list-style: none;
+}
+
+.placeCard {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 60px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-panel-border);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.placeCard:hover {
+  border-color: rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.placeCard[aria-pressed='true'],
+.placeCard[data-selected='true'] {
+  border-color: var(--color-accent);
+  background: rgba(76, 194, 255, 0.12);
+  box-shadow: inset 0 0 0 1px var(--color-accent);
+}
+
+.placeCard[data-selected='true'] {
+  cursor: default;
+}
+
+.placeIcon {
+  flex: none;
+  color: var(--color-text-dim);
+}
+
+.placeCard[aria-pressed='true'] .placeIcon,
+.placeCard[data-selected='true'] .placeIcon {
+  color: var(--color-accent);
+}
+
+.placeText {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.placeName {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.placeDetail {
+  overflow: hidden;
+  font-size: 13px;
+  color: var(--color-text-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- Step 3: session --- */
+
+.sessionStep {
+  display: grid;
+  gap: 18px;
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.sessionStep .stepHeading {
+  margin-bottom: 0;
+}
+
+.sessionChoices {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.sessionCard {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 76px;
+  padding: 12px 16px;
+  border: 1px solid var(--color-panel-border);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sessionCard:hover {
+  border-color: rgba(255, 255, 255, 0.26);
+}
+
+.sessionCard[aria-checked='true'] {
+  border-color: var(--color-accent);
+  background: rgba(76, 194, 255, 0.12);
+  box-shadow: inset 0 0 0 1px var(--color-accent);
+}
+
+.sessionCard .placeDetail {
+  white-space: normal;
+}
+
+.sessionIcon {
+  flex: none;
+  color: var(--color-accent);
+}
+
+.sessionPanel {
+  display: grid;
+  gap: 12px;
+}
+
+.briefing {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  align-items: center;
+  gap: 18px;
+  padding: 14px;
+  border: 1px solid var(--color-panel-border);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.briefingThumb {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-small);
+  background: #dde1e6;
+  object-fit: cover;
+}
+
+.briefingList {
+  display: grid;
+  gap: 8px;
+  font-size: 15px;
+}
+
+.briefingList div {
+  display: grid;
+  grid-template-columns: 6.5em minmax(0, 1fr);
+  gap: 10px;
+}
+
+.briefingList dt {
+  color: var(--color-text-dim);
+}
+
+/* --- Footer --- */
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px 12px 24px;
+  border-top: 1px solid var(--color-panel-border);
+}
+
+.summary {
+  display: flex;
+  min-width: 0;
+  gap: 8px;
+  overflow: hidden;
+  font-size: 14px;
+  color: var(--color-text-dim);
+  white-space: nowrap;
+}
+
+.summary span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.summaryDot,
+.summary > span:nth-child(3) {
+  /* The dots and the short handling mode stay whole; the aircraft and place names shorten. */
+  flex: none;
+}
+
+.summaryMissing {
+  font-style: italic;
+}
+
+.footerButtons {
+  display: flex;
+  flex: none;
+  gap: 10px;
+}
+
+/* --- Pause menu --- */
+
+.pauseList {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+}
+
+.pauseHint {
+  margin-top: 14px;
+  font-size: 13px;
+  color: var(--color-text-dim);
+  text-align: center;
+}
+
+/* --- Narrow screens --- */
+
+@media (max-width: 900px) {
+  .aircraftStep {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .aircraftDetails {
+    position: static;
+  }
+}
+
+@media (max-width: 720px) {
+  .layer {
+    padding: calc(var(--safe-top) + 8px) calc(var(--safe-right) + 8px)
+      calc(var(--safe-bottom) + var(--credits-height, 40px) + 6px) calc(var(--safe-left) + 8px);
+  }
+
+  .menu {
+    height: 100%;
+    border-radius: var(--radius);
+  }
+
+  .header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 6px 6px 6px 10px;
+    gap: 4px;
+  }
+
+  .brand {
+    display: none;
+  }
+
+  .steps {
+    justify-self: start;
+  }
+
+  .stepButton {
+    gap: 6px;
+    padding: 0 8px 0 6px;
+    font-size: 14px;
+  }
+
+  .stepButton:not([aria-current='step']) .stepLabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .body {
+    padding: 14px 14px 20px;
+  }
+
+  .stepHeading {
+    font-size: 18px;
+  }
+
+  .aircraftCard {
+    grid-template-columns: 104px minmax(0, 1fr);
+    gap: 10px;
+    min-height: 72px;
+  }
+
+  .aircraftThumb {
+    width: 104px;
+  }
+
+  .aircraftName {
+    font-size: 15px;
+  }
+
+  .specRow {
+    grid-template-columns: 8em minmax(0, 1fr);
+  }
+
+  .regionJump {
+    top: -14px;
+    margin: 0 -14px;
+    padding: 8px 14px;
+  }
+
+  .landmarkGrid,
+  .specialPlaces,
+  .sessionChoices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .briefing {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .footer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 8px 10px 10px;
+  }
+
+  .summary {
+    justify-content: center;
+    font-size: 13px;
+  }
+
+  .footerButtons > * {
+    flex: 1;
+  }
+}

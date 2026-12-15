@@ -17,7 +17,9 @@
     "build:models": "tsx scripts/build-models/index.ts",
     "dev:ws": "tsx scripts/dev-ws-server.ts",
     "build:landmarks": "tsx scripts/build-models/landmarks/index.ts",
-    "dev:isolated": "node scripts/dev-isolated.mjs"
+    "dev:isolated": "node scripts/dev-isolated.mjs",
+    "build:gazetteer": "NODE_USE_ENV_PROXY=1 tsx scripts/build-gazetteer.ts",
+    "build:thumbs": "tsx scripts/render-landmark-thumbs.ts"
   },
   "dependencies": {
     "@mapbox/vector-tile": "^3.0.0",

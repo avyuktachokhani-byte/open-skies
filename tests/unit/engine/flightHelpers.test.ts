@@ -59,7 +59,8 @@ describe('HUD model', () => {
     const model = buildHudModel(telemetry(), AIRCRAFT.c172s, 'aviation', false);
     expect(model.speed).toBe('105');
     expect(model.speedUnit).toBe('kt');
-    expect(model.speedSecondary).toBe('GS 107 kt');
+    expect(model.groundSpeed).toBe('GS 107 kt');
+    expect(model.mach).toBeNull();
     expect(model.altitude).toBe('2,000');
     expect(model.agl).toBe('AGL 1,969 ft');
     expect(model.heading).toBe('090');
@@ -84,7 +85,7 @@ describe('HUD model', () => {
 
   it('shows Mach for jets at speed', () => {
     const model = buildHudModel(telemetry({ mach: 0.78, aircraftId: 'a320neo' }), AIRCRAFT.a320neo, 'aviation', false);
-    expect(model.speedSecondary).toBe('M 0.78');
+    expect(model.mach).toBe('M 0.78');
     expect(model.spoilers).toEqual({ text: 'RET', tone: 'dim' });
   });
 

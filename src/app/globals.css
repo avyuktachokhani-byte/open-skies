@@ -16,6 +16,10 @@
   --color-warn: #ffb020;
   --color-danger: #ff4d4f;
   --color-good: #3ddc84;
+  /* Text on the accent colour (primary buttons). */
+  --color-on-accent: #04121c;
+  /* Menus and dialogs: the panel glass, a little denser so long text stays legible over snow. */
+  --color-panel-strong: rgba(10, 14, 20, 0.84);
 
   --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
@@ -33,7 +37,11 @@
   /* Stacking order, lowest to highest. HUD and menus belong between canvas and loading. */
   --z-canvas: 0;
   --z-hud: 10;
+  /* In-flight toolbar (top right): above the HUD readouts. */
+  --z-toolbar: 12;
   --z-banner: 20;
+  /* Main menu, pause menu and dialogs: above the scenery banner, under the loading screen. */
+  --z-overlay: 25;
   --z-loading: 30;
   --z-credits: 40;
   --z-fatal: 50;

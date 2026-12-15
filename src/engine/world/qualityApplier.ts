@@ -6,6 +6,7 @@
  * how far buildings are built) are not applied here: the world and its layers read
  * `quality.settings` and subscribe with `quality.onChange(...)`.
  */
+import { ShadowMode } from 'cesium';
 import {
   AutoQualityController,
   TIER_SETTINGS,
@@ -18,6 +19,12 @@ import {
   type QualitySettings,
 } from './quality';
 import type { WorldViewer } from './viewer';
+
+/** Shadow map size from which the terrain casts shadows too (the ultra tier). */
+const TERRAIN_SHADOW_MAP_SIZE = 4096;
+const TERRAIN_SHADOW_DISTANCE_M = 10_000;
+/** Cesium's default: shadows of the aircraft, buildings and landmarks within 5 km. */
+const DEFAULT_SHADOW_DISTANCE_M = 5_000;
 
 /** Classifies the device by its primary pointer: touch-first devices get the 30 fps target. */
 export function detectDeviceClass(): DeviceClass {
@@ -40,11 +47,17 @@ export function applyQualityToViewer(viewer: WorldViewer, settings: QualitySetti
 
   scene.highDynamicRange = settings.hdr && scene.highDynamicRangeSupported;
 
+  // world/sky/SkySystem.ts also switches the shadow map off at night and under overcast.
   scene.shadowMap.enabled = settings.shadows;
   if (settings.shadows) {
     scene.shadowMap.size = settings.shadowMapSize;
     scene.shadowMap.softShadows = settings.softShadows;
   }
+  // Terrain always receives shadows; it casts them (mountains shading valleys) only with the
+  // largest shadow map, the only one fine enough to spread over the longer shadow distance.
+  const terrainCasts = settings.shadows && settings.shadowMapSize >= TERRAIN_SHADOW_MAP_SIZE;
+  scene.globe.shadows = terrainCasts ? ShadowMode.ENABLED : ShadowMode.RECEIVE_ONLY;
+  scene.shadowMap.maximumDistance = terrainCasts ? TERRAIN_SHADOW_DISTANCE_M : DEFAULT_SHADOW_DISTANCE_M;
 
   scene.fog.enabled = settings.fog;
   scene.fog.screenSpaceErrorFactor = settings.fogSseFactor;

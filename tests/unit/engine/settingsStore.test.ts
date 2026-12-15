@@ -35,6 +35,8 @@ describe('settings parsing', () => {
       invertPitch: false,
       keyBindings: {},
       showDebug: false,
+      touchControls: 'auto',
+      audio: { master: 0.8, engine: 0.8, environment: 0.6, warnings: 1, muted: false },
     });
   });
 
@@ -217,5 +219,70 @@ describe('settings store', () => {
     unsubscribe();
     settings.updateSettings({ graphicsQuality: 'high' });
     expect(seen).toEqual(['low']);
+  });
+});
+
+describe('on-screen controls and sound settings (round 3)', () => {
+  it('an old save without them keeps its values and gets the defaults for the new fields', async () => {
+    const settings = await freshModule();
+    const phaseOneSave = JSON.stringify({
+      version: 1,
+      settings: {
+        graphicsQuality: 'high',
+        sceneryBannerDismissed: true,
+        units: 'metric',
+        aircraft: 'b789',
+        handlingMode: 'realistic',
+        invertPitch: true,
+        keyBindings: { gear: ['KeyL'] },
+        showDebug: true,
+      },
+    });
+    expect(settings.parseStoredSettings(phaseOneSave)).toEqual({
+      graphicsQuality: 'high',
+      sceneryBannerDismissed: true,
+      units: 'metric',
+      aircraft: 'b789',
+      handlingMode: 'realistic',
+      invertPitch: true,
+      keyBindings: { gear: ['KeyL'] },
+      showDebug: true,
+      touchControls: 'auto',
+      audio: settings.DEFAULT_AUDIO,
+    });
+  });
+
+  it('reads valid values back and replaces invalid ones field by field', async () => {
+    const settings = await freshModule();
+    const raw = JSON.stringify({
+      version: 1,
+      settings: {
+        touchControls: 'always',
+        audio: { master: 0.25, engine: 'loud', environment: 3, warnings: -1, muted: true },
+      },
+    });
+    const parsed = settings.parseStoredSettings(raw);
+    expect(parsed.touchControls).toBe('always');
+    // Out-of-range volumes are clamped; a wrong type falls back to that field's default.
+    expect(parsed.audio).toEqual({ master: 0.25, engine: 0.8, environment: 1, warnings: 0, muted: true });
+
+    for (const audio of [null, 'off', 7, []]) {
+      const bad = JSON.stringify({ version: 1, settings: { touchControls: 'sometimes', audio } });
+      const result = settings.parseStoredSettings(bad);
+      expect(result.touchControls).toBe('auto');
+      expect(result.audio).toEqual(settings.DEFAULT_AUDIO);
+    }
+  });
+
+  it('updateAudio changes only the given sound settings and saves them', async () => {
+    const settings = await freshModule();
+    const storage = fakeStorage();
+    settings.hydrateSettings(storage);
+    settings.updateAudio({ engine: 0.3 });
+    settings.updateAudio({ muted: true });
+    expect(settings.settingsStore.getState().audio).toEqual({ ...settings.DEFAULT_AUDIO, engine: 0.3, muted: true });
+    const next = await freshModule();
+    next.hydrateSettings(storage);
+    expect(next.settingsStore.getState().audio).toEqual({ ...settings.DEFAULT_AUDIO, engine: 0.3, muted: true });
   });
 });
