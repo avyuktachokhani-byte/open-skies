@@ -45,6 +45,21 @@ function webSocketSources(): string[] {
 // Terrain and building tiles are fetched (connect-src); imagery tiles are loaded as images (img-src).
 const SCENERY_HOSTS = ['https://s3.amazonaws.com', 'https://tiles.maps.eox.at', 'https://tiles.openfreemap.org'];
 
+// Vercel adds its toolbar (comments and feedback) to preview builds unless the project or branch
+// sets VERCEL_PREVIEW_FEEDBACK_ENABLED=0. It loads from vercel.live; these are the sources Vercel's
+// toolbar documentation lists. Production builds have no toolbar and get none of them.
+const vercelToolbar = process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_PREVIEW_FEEDBACK_ENABLED !== '0';
+const TOOLBAR_SOURCES: Record<string, string[]> = vercelToolbar
+  ? {
+      'script-src': ['https://vercel.live'],
+      'connect-src': ['https://vercel.live', 'wss://ws-us3.pusher.com'],
+      'img-src': ['https://vercel.live', 'https://vercel.com'],
+      'frame-src': ["'self'", 'https://vercel.live'],
+      'style-src': ['https://vercel.live'],
+      'font-src': ['https://vercel.live', 'https://assets.vercel.com'],
+    }
+  : {};
+
 function contentSecurityPolicy(options: { allowEval: boolean }): string {
   const scriptSrc = [
     "'self'",
@@ -75,6 +90,9 @@ function contentSecurityPolicy(options: { allowEval: boolean }): string {
     'form-action': ["'self'"],
     'frame-ancestors': ["'none'"],
   };
+  for (const [name, values] of Object.entries(TOOLBAR_SOURCES)) {
+    directives[name] = [...(directives[name] ?? []), ...values];
+  }
   const policy = Object.entries(directives).map(([name, values]) => `${name} ${values.join(' ')}`);
   if (onVercel) {
     // Not sent from local `next start` / `next dev`, where the page itself is plain http.

@@ -397,9 +397,14 @@ test.describe('multiplayer', () => {
           });
         }
         const statusEntries = await b.evaluate(() => window.__openSkies?.multiplayer?.statusLog.length ?? 0);
-        const response = await fetch(`${hooks.origin}/__test/terminate?player=${encodeURIComponent(bobId)}`, { method: 'POST' });
-        expect(response.ok).toBe(true);
-        expect(await response.json()).toEqual({ terminated: true });
+        if (process.env.PLAYWRIGHT_BASE_URL) {
+          // A deployment has no test hooks: drop B's socket from the browser side instead.
+          expect(await b.evaluate(() => window.__openSkies?.multiplayer?.dropConnection() ?? false)).toBe(true);
+        } else {
+          const response = await fetch(`${hooks.origin}/__test/terminate?player=${encodeURIComponent(bobId)}`, { method: 'POST' });
+          expect(response.ok).toBe(true);
+          expect(await response.json()).toEqual({ terminated: true });
+        }
 
         // B notices the drop and resumes its seat at once.
         await expect
