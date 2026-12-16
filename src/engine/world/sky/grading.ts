@@ -67,13 +67,24 @@ export function sceneGrade(sunElevationDeg: number, sunlight: number): SceneGrad
   };
 }
 
+/** Clean air's haze colour seen from near the ground, and from high above the haze layer. */
+const HAZE_LOW: Rgb = [0.71, 0.81, 0.91];
+const HAZE_HIGH: Rgb = [0.8, 0.9, 0.95];
+/** Height above the ground at which the haze has its seen-from-above colour, metres. */
+const HAZE_HIGH_ABOVE_M = 8_000;
+
 /**
- * Colour distant things fade to.
+ * Colour distant things fade to (and the sky along the horizon, through the same haze).
  * @param whiteness 0 = clean blue-grey air, 1 = milky haze.
+ * @param aboveGroundM camera height above the ground the haze lies on: seen from above, the haze
+ *   layer is lit from above and backed by sunlit ground, so it is brighter and whiter, as bright
+ *   as the sky's own glow along the horizon.
  */
-export function hazeColor(sunElevationDeg: number, whiteness: number, sunlight: number): Rgb {
+export function hazeColor(sunElevationDeg: number, whiteness: number, sunlight: number, aboveGroundM = 0): Rgb {
   const day = daylightFactor(sunElevationDeg);
-  let colour = mix([0.68, 0.77, 0.89], [0.84, 0.84, 0.82], whiteness);
+  const height = Math.min(Math.max(aboveGroundM / HAZE_HIGH_ABOVE_M, 0), 1);
+  let colour = mix(HAZE_LOW, HAZE_HIGH, height * height * (3 - 2 * height));
+  colour = mix(colour, [0.84, 0.84, 0.82], whiteness);
   colour = mix(colour, [0.66, 0.68, 0.7], 1 - sunlight);
   colour = mix(colour, [0.96, 0.74, 0.56], 0.7 * goldenHour(sunElevationDeg) * sunlight);
   const level = 0.05 + 0.95 * day;

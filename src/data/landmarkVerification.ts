@@ -331,10 +331,18 @@ export const LANDMARK_VERIFICATION: Readonly<Record<string, LandmarkVerification
     given: { latDeg: 30.3285, lonDeg: 35.4444 },
     nominatim: { name: 'The Treasury (Al-Khazneh), As-Siq, Wadi Musa, Petra Sub-District, Petra District', what: 'building=yes', latDeg: 30.3220755, lonDeg: 35.4515251, distanceM: 989 },
     photon: { name: 'The Treasury (Al-Khazneh), Wadi Musa, Jordan', what: 'historic=tomb', latDeg: 30.3220755, lonDeg: 35.4515251, distanceM: 989 },
-    osm: { name: 'Petra Pool and Garden Complex', what: 'park/historic', latDeg: 30.3286523, lonDeg: 35.4429996, distanceM: 135 },
-    looked: 'In the open basin of the ancient city centre (a few OSM buildings, the wadi running through), sandstone ridges and cliffs all round; nothing carved is visible from the air.',
-    verdict: 'on-landmark',
-    note: 'Petra is a city; the point is in its centre (OSM Petra Pool and Garden Complex 135 m). Nominatim and Photon answer the Treasury (Al-Khazneh, 989 m east, in the narrow Siq, which cannot be seen from the air); kept.',
+    osm: { name: 'Al-Khazneh', what: 'poi/attraction/attraction', latDeg: 30.3220771, lonDeg: 35.4515237, distanceM: 989 },
+    looked:
+      'At the owner\'s point: the open basin of the ancient city centre (a few OSM buildings, the wadi running through), sandstone ridges all round; ' +
+      'nothing carved is visible, and the Treasury is 989 m away behind the ridges, out of any view of the point. At the Treasury: the facade ' +
+      'in its cliff at the end of the Siq, the forecourt, the Siq walls and the Outer Siq leaving to the north-north-west.',
+    verdict: 'fixed',
+    fixed: { latDeg: 30.32208, lonDeg: 35.45152 },
+    note:
+      'Moved 988 m onto the Treasury (Al-Khazneh), the facade the name and the description ("carved into rose-red sandstone cliffs, reached ' +
+      'through the Siq") mean: Nominatim and Photon both answer it (OSM building / historic=tomb, 30.3220755, 35.4515251) and the OSM tiles ' +
+      'have its point within 1 m of there. The owner\'s point is the city centre (OSM Petra Pool and Garden Complex 135 m), from which no carved ' +
+      'facade can be seen. The Monastery (Ad Deir) stays modelled where it is, 2.67 km north-west of the Treasury.',
   },
   'jerusalem-old-city': {
     given: { latDeg: 31.778, lonDeg: 35.2354 },

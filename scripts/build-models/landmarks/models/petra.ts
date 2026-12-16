@@ -6,19 +6,20 @@
  *   high: the lower order of six columns with the pediment over the middle four, the vestibule
  *   and its door, the Dioscuri reliefs in the side bays; the upper order with the two
  *   half-pediment pavilions and the round tholos between them, its conical roof carrying the
- *   urn. Around it the cliff it is cut from, the opposite walls of the Siq and of the Outer Siq.
+ *   urn. Around it the cliff it is cut from, the opposite walls of the Outer Siq and the last
+ *   230 m of the Siq, the gorge that leads to it.
  *
  *   Ad Deir (the Monastery), on the mountain north-west of the city, 48 m wide and 47 m high:
  *   eight engaged columns, the 8 m door and two niches below, the Doric frieze with roundels;
  *   above, the square corner towers, the broken pediment and the tholos with its urn; the rock
  *   dome it is carved from.
  *
- * Model frame: origin at the list coordinate in the city centre (the Colonnaded Street area:
- * the manifest keeps anchors within 60 m of the list point), +Z along 69 degrees (the
- * Treasury's facade faces that way, out of the cliff toward the Siq), +X 90 degrees to the left
- * (339 degrees). The Treasury stands 988 m south-east of the origin, the Monastery 1.68 km
- * north-west; each is placed on its own ground (the Monastery is a separate part), on a forecourt
- * levelled by a terrain zone because the elevation data smooths the canyons away.
+ * Model frame: origin at the middle of the Treasury's column front, on its forecourt (the list
+ * coordinate is the Treasury, 4 m away), +Z along 69 degrees (the facade faces that way, out of
+ * the cliff toward the end of the Siq), +X 90 degrees to the left (339 degrees). The Monastery
+ * stands 2.67 km north-west of the origin; each facade is placed on its own ground (the Monastery
+ * is a separate part), on a forecourt levelled by a terrain zone because the elevation data
+ * smooths the canyons away.
  */
 import { Model } from '../../lib/model';
 import { box, ellipsoid, extrude, tube } from '../../lib/primitives';
@@ -31,8 +32,8 @@ const PALETTE = {
   roseShade: { color: '#b27c64', metallic: 0, roughness: 0.9 },
   ochre: { color: '#c79a73', metallic: 0, roughness: 0.85 },
   ochreShade: { color: '#a78060', metallic: 0, roughness: 0.9 },
-  rock: { color: '#a8634b', metallic: 0, roughness: 0.95 },
-  rockBand: { color: '#8e5341', metallic: 0, roughness: 0.95 },
+  rock: { color: '#d9946f', metallic: 0, roughness: 0.95 },
+  rockBand: { color: '#c9845f', metallic: 0, roughness: 0.95 },
   dark: { color: '#24170f', metallic: 0, roughness: 0.9 },
 };
 type Mat = keyof typeof PALETTE;
@@ -45,10 +46,18 @@ const OSM_KHAZNEH = 'https://www.openstreetmap.org/#map=19/30.32208/35.45152';
 const OSM_DEIR = 'https://www.openstreetmap.org/#map=19/30.33821/35.43098';
 
 const HEADING = 69;
-/** Treasury: middle of the column front (the front edge of the OpenStreetMap building), model frame. */
-const KHAZNEH: XZ = [-910.6, 387.6];
-/** Monastery: middle of the facade front (west edge of the OpenStreetMap building), model frame. */
-const DEIR: XZ = [1465.9, -826.2];
+/** Treasury: middle of the column front (the front edge of the OpenStreetMap building), the model origin. */
+const KHAZNEH: XZ = [0, 0];
+/**
+ * Monastery: middle of the facade front (west edge of the OpenStreetMap building), model frame:
+ * 30.3381718, 35.4309175, 2.67 km from the origin.
+ */
+const DEIR: XZ = [2376.58, -1213.65];
+/**
+ * The Monastery's ground sits this much below the model's y = 0 plane there (the plane is
+ * tangent to the Earth at the origin: d^2 / 2R at 2.67 km), so its part is lowered by as much.
+ */
+const DEIR_CURVATURE_M = 0.56;
 /** The Monastery faces 237.7 degrees: 168.7 degrees clockwise from +Z. */
 const DEIR_TURN = 168.7;
 /** Forecourt levels (m above sea level): the elevation data at the facades, cut down to the court. */
@@ -201,6 +210,8 @@ interface Massif {
   seed: number;
   /** The tiers shrink toward this point (the high corner of the massif; default: the crown's centre). */
   toward?: XZ;
+  /** How much smaller the top tier is than the first (default 0.6: a rounded dome; small for sheer walls). */
+  shrink?: number;
 }
 
 /** A sandstone massif: a cliff-faced base and banded tiers rounding off toward the top. */
@@ -210,7 +221,7 @@ function massif(m: Soups, shapes: CollisionShape[], r: Massif): void {
   for (const piece of r.pieces ?? [base]) shapes.push({ kind: 'prism', outline: convexHull(piece), bottom: r.y0, top: r.y1 });
   const rise = (r.top - r.y1) / r.tiers;
   for (let k = 0; k < r.tiers; k++) {
-    const outline = rough(scaled(r.crown, 1 - (0.6 * k) / Math.max(1, r.tiers - 1), r.toward), r.seed + 17 * (k + 1), 1.6, 6);
+    const outline = rough(scaled(r.crown, 1 - ((r.shrink ?? 0.6) * k) / Math.max(1, r.tiers - 1), r.toward), r.seed + 17 * (k + 1), 1.6, 6);
     const y0 = r.y1 + rise * k;
     const y1 = k === r.tiers - 1 ? r.top : y0 + rise;
     put(m, k % 2 === 0 ? 'rockBand' : 'rock', extrude(outline, y0, y1, [], 0.95));
@@ -352,7 +363,13 @@ function khaznehCliff(m: Soups, shapes: CollisionShape[]): void {
   });
 }
 
-/** The walls of the Siq opposite the Treasury, either side of the Siq mouth (the Outer Siq runs off to the left). */
+/**
+ * The walls of the Siq opposite the Treasury, either side of the Siq mouth (the Outer Siq runs off
+ * to the left), and the last 230 m of the Siq: a gorge 12-14 m wide along the As-Siq track
+ * (OpenStreetMap), straight out from the facade for 100 m, then bending left. Each wall is cut in
+ * convex pieces (collision prisms are their hulls); its tiers shrink only a little, toward the
+ * gorge, so the gorge faces are sheer.
+ */
 function siqWalls(m: Soups, shapes: CollisionShape[]): void {
   massif(m, shapes, {
     base: [
@@ -384,6 +401,7 @@ function siqWalls(m: Soups, shapes: CollisionShape[]): void {
     tiers: 6,
     seed: 31,
     toward: [-9, 46],
+    shrink: 0.3,
   });
   massif(m, shapes, {
     base: [
@@ -419,7 +437,39 @@ function siqWalls(m: Soups, shapes: CollisionShape[]): void {
     tiers: 7,
     seed: 53,
     toward: [16, 40],
+    shrink: 0.3,
   });
+  const gorge: { base: XZ[]; crown: XZ[]; y0: number; top: number; toward: XZ }[] = [
+    {
+      base: [[8, 92], [27, 148], [60, 148], [48, 105], [36, 92]],
+      crown: [[10, 95], [28, 145], [57, 145], [46, 107], [35, 95]],
+      y0: -45,
+      top: 48,
+      toward: [18, 120],
+    },
+    {
+      base: [[27, 146], [30, 225], [62, 225], [64, 185], [60, 146]],
+      crown: [[29, 149], [32, 222], [60, 222], [61, 185], [58, 149]],
+      y0: -40,
+      top: 46,
+      toward: [30, 185],
+    },
+    {
+      base: [[-4, 100], [15, 152], [-22, 152], [-30, 120], [-20, 98]],
+      crown: [[-6, 102], [13, 149], [-20, 149], [-27, 121], [-18, 101]],
+      y0: -45,
+      top: 50,
+      toward: [5, 125],
+    },
+    {
+      base: [[15, 150], [18, 225], [-15, 225], [-20, 185], [-22, 150]],
+      crown: [[13, 153], [16, 222], [-13, 222], [-18, 185], [-20, 153]],
+      y0: -40,
+      top: 48,
+      toward: [15, 185],
+    },
+  ];
+  gorge.forEach((g, i) => massif(m, shapes, { ...g, y1: 8, baseRough: 1.2, tiers: 6, seed: 71 + 13 * i, shrink: 0.25 }));
 }
 
 // ---------------------------------------------------------------- Ad Deir (local frame DF)
@@ -641,11 +691,12 @@ function samplesAround(f: Frame, pts: readonly XZ[]): [number, number][] {
 
 const definition: LandmarkDefinition = {
   id: 'petra',
-  anchor: { latDeg: 30.3285, lonDeg: 35.4444 },
+  anchor: { latDeg: 30.3220853, lonDeg: 35.4515545 },
   anchorNote:
-    'The list coordinate (the city centre by the Colonnaded Street). Petra is a city: the two facades that make it recognisable are ' +
-    'modelled where they are, the Treasury 988 m south-east (OpenStreetMap / Nominatim 30.32208, 35.45152) and the Monastery 1.68 km ' +
-    'north-west (30.33821, 35.43098); the manifest keeps anchors within 60 m of the list point, so the origin stays in the centre.',
+    'The middle of the Treasury\'s column front (the front edge of its OpenStreetMap outline), 4 m from the list coordinate, which ' +
+    'is the Treasury (Al-Khazneh: the OpenStreetMap point and the Nominatim and Photon answers, 30.32208, 35.45152; the owner\'s ' +
+    'point in the city centre, 989 m north-west, was moved there, see src/data/landmarkVerification.ts). The Monastery (Ad Deir, ' +
+    '30.33821, 35.43092) is modelled where it is, 2.67 km north-west, as a separately placed part.',
   headingDeg: HEADING,
   headingNote:
     'The OpenStreetMap outline of the Treasury and the cliff edge beside it run at 159 degrees, so its facade faces 69 degrees (toward the ' +
@@ -682,7 +733,7 @@ const definition: LandmarkDefinition = {
           [20, 28],
         ]),
         rule: 'median',
-        baseY: 0,
+        baseY: DEIR_CURVATURE_M,
       },
     ],
   },

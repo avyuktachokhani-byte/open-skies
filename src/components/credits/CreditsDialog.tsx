@@ -6,12 +6,12 @@ import { ATTRIBUTION_LIST, type Attribution } from '@/data/attributions';
 import { AIRCRAFT_DATA } from '@/sim/aircraft/data';
 import { GAZETTEER_CREDIT_LIST } from '@/data/gazetteer/credits';
 import { LANDMARK_MODELS, LANDMARK_MODEL_IDS } from '@/data/landmarkModels';
+import { LANDMARK_MODEL_SOURCES } from '@/data/landmarkModelSources';
 import { LANDMARKS, LANDMARKS_BY_ID } from '@/data/landmarks';
 import { AIRCRAFT_COCKPIT_CREDITS, AIRCRAFT_MODEL_CREDITS, OWN_COCKPIT_NOTICE, OWN_MODEL_NOTICE } from '@/data/modelCredits';
 import type { AircraftId } from '@/sim/types';
 import { closeOverlay } from '@/state/uiStore';
 import { CREDITS_SECTIONS, LANDMARK_MODEL_NOTICE, SOFTWARE_CREDITS, TIME_ZONE_CREDITS, type CreditsSectionId } from './creditsText';
-import { LANDMARK_MODEL_SOURCES } from './landmarkModelSources';
 import styles from './credits.module.css';
 
 const AIRCRAFT_IDS = Object.keys(AIRCRAFT_MODEL_CREDITS) as AircraftId[];

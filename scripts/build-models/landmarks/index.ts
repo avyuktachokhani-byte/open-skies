@@ -8,7 +8,9 @@
  * Every definition in models/ is validated and built in memory. The requested ones (all when
  * none is named) are written to public/models/landmarks/<id>.glb; for the others the GLB on
  * disk must equal the fresh build, otherwise the run fails (rebuild that id). Then
- * src/data/landmarkModels.ts is regenerated from all of them. Nothing is written when any
+ * src/data/landmarkModels.ts (the manifest) and src/data/landmarkModelSources.ts (every
+ * model's sources, for the About & credits screen) are regenerated from all of them; a unit
+ * test checks that both match the definitions. Nothing is written when any
  * definition has a problem. `--preview` renders the requested models (and with `--collision`
  * their collision solids, framed identically) to PNGs in <dir>.
  */
@@ -26,6 +28,8 @@ import {
   loadDefinition,
   manifestEntry,
   MANIFEST_PATH,
+  MODEL_SOURCES_PATH,
+  modelSourcesSource,
 } from './definitions';
 import { checkDimensions, readGlb, summarise } from './measure';
 import { shapeSoup } from './parts';
@@ -190,6 +194,7 @@ async function main(): Promise<void> {
   await mkdir(GLB_DIR, { recursive: true });
   for (const b of built) if (requested.has(b.def.id)) await writeFile(glbPath(b.def.id), b.glb);
   await writeFile(MANIFEST_PATH, manifestSource(built.map((b) => b.entry)));
+  await writeFile(MODEL_SOURCES_PATH, modelSourcesSource(built.map((b) => b.def)));
 
   if (options.previewDir) {
     const dir = options.previewDir;

@@ -4,7 +4,15 @@
  *
  *   metres above mean sea level = R * 256 + G + B / 256 - 32768
  *
- * Three corrections are applied, in this order, because the published tiles need them:
+ * Four corrections are applied, in this order, because the published tiles need them:
+ *
+ * 0. Resampling artefacts are removed. Some zoom levels of the pyramid were resampled with a
+ *    sharpening kernel across a no-data hole or a bad source sample, and carry its "ringing": a
+ *    few samples hundreds of metres too high next to others hundreds of metres too low, inside an
+ *    otherwise smooth landscape (seen near Victoria Falls at zoom 7 to 11, on Batam at zoom 8 to
+ *    11, in Victoria Harbour at zoom 12; the zoom levels around each are clean). Rendered from a
+ *    distance, where the coarse levels are drawn, they stand on the horizon as dark spikes. See
+ *    repairArtefacts for what counts as an artefact and what never does.
  *
  * 1. Open water is clamped to its surface. The tiles carry sea-floor bathymetry, and not even
  *    consistently (zoom <= 10 has it everywhere, zoom >= 11 has 0 m inside SRTM / EU-DEM
@@ -26,6 +34,7 @@ import { maskCellIsLand, maskCol, maskRow, waterLevelOfOpenWater } from './ocean
 import {
   TILE_SAMPLES,
   TILE_SIZE,
+  metresPerPixel,
   pixelXToLon,
   pixelYToLat,
   tileColLongitudesDeg,
@@ -56,8 +65,353 @@ export function decodeTerrariumPixels(pixels: Uint8Array | Uint8ClampedArray, ch
   return heights;
 }
 
-/** Correction 1: raises open water to its surface level. Returns the number of samples changed. */
-export function clampOpenWater(heights: Float32Array, z: number, x: number, y: number): number {
+/**
+ * Tile side in samples, as a local constant: an imported binding can compile to a property
+ * getter, which costs more than the arithmetic in the loops of correction 0.
+ */
+const SIDE = TILE_SIZE;
+
+/**
+ * Correction 0 thresholds. An artefact must stand ARTEFACT_MIN_M or more out of the terrain
+ * around it: ordinary relief and the rounding of the encoding never do.
+ */
+export const ARTEFACT_MIN_M = 40;
+/** Largest half-width, in samples, of a ringing pattern (measured: 2 at zoom 9, 6 at zoom 11). */
+const RINGING_MAX_RADIUS = 6;
+/**
+ * Steepest mean slope, as a tangent, that real terrain has over two samples on every side of
+ * a lone summit or hole: 70 degrees. A needle steeper than that all round is an artefact.
+ */
+const NEEDLE_MAX_SLOPE = Math.tan((70 * Math.PI) / 180);
+const ARTEFACT_PASSES = 3;
+const FILL_MAX_RADIUS = 8;
+const FILL_MIN_SAMPLES = 8;
+
+/** Offsets of the 40 samples two and three away from a sample, with the eighth of the compass each lies in. */
+const NEEDLE_RING: readonly { dx: number; dy: number; octant: number }[] = (() => {
+  const ring: { dx: number; dy: number; octant: number }[] = [];
+  for (let dy = -3; dy <= 3; dy += 1) {
+    for (let dx = -3; dx <= 3; dx += 1) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) >= 2) {
+        const octant = (Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) + 8) % 8;
+        ring.push({ dx, dy, octant });
+      }
+    }
+  }
+  return ring;
+})();
+
+/** Per-candidate scratch space, allocated once per tile. */
+interface ArtefactScratch {
+  /** Highest / lowest sample at each Chebyshev distance from the candidate (0 = the candidate). */
+  ringMax: Float64Array;
+  ringMin: Float64Array;
+  /** Heights around a needle candidate, for the median. */
+  around: Float64Array;
+}
+
+/** Marks the samples within `radius` of (cx, cy) that lie above `above` or below `below`. */
+function markOutside(
+  heights: Float32Array,
+  cx: number,
+  cy: number,
+  radius: number,
+  above: number,
+  below: number,
+  marks: Uint8Array,
+  marked: number[],
+): void {
+  for (let y = cy - radius; y <= cy + radius; y += 1) {
+    for (let x = cx - radius; x <= cx + radius; x += 1) {
+      const index = y * SIDE + x;
+      if (marks[index] === 0 && (heights[index] > above || heights[index] < below)) {
+        marks[index] = 1;
+        marked.push(index);
+      }
+    }
+  }
+}
+
+/** Whether, within `radius` of (cx, cy), a sample above `above` lies next to one below `below`. */
+function highNextToLow(
+  heights: Float32Array,
+  cx: number,
+  cy: number,
+  radius: number,
+  above: number,
+  below: number,
+): boolean {
+  for (let y = cy - radius; y <= cy + radius; y += 1) {
+    for (let x = cx - radius; x <= cx + radius; x += 1) {
+      if (heights[y * SIDE + x] <= above) {
+        continue;
+      }
+      for (let v = Math.max(cy - radius, y - 1); v <= Math.min(cy + radius, y + 1); v += 1) {
+        for (let u = Math.max(cx - radius, x - 1); u <= Math.min(cx + radius, x + 1); u += 1) {
+          if (heights[v * SIDE + u] < below) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Ringing: a square around (cx, cy) holds a sample far above, and right next to it a sample far
+ * below, every sample of the two-sample-wide band around the square. Real terrain does not do
+ * that: a summit stands above its surroundings and a hollow below them, but neighbouring samples
+ * that outdo everything around them in opposite directions are the overshoot and undershoot of a
+ * resampling kernel, which alternate from one sample to the next. "Far" is ARTEFACT_MIN_M or half the relief of the band, whichever is more,
+ * so rugged terrain needs a far larger pattern than a plain. The square grows from 1 to
+ * RINGING_MAX_RADIUS until it holds the whole pattern; the samples marked are those outside the
+ * band's range by half that margin. Squares whose band would leave the tile are not judged.
+ */
+function markRinging(
+  heights: Float32Array,
+  cx: number,
+  cy: number,
+  scratch: ArtefactScratch,
+  marks: Uint8Array,
+  marked: number[],
+): boolean {
+  const reach = Math.min(RINGING_MAX_RADIUS + 2, cx, cy, SIDE - 1 - cx, SIDE - 1 - cy);
+  if (reach < 3) {
+    return false;
+  }
+  const { ringMax, ringMin } = scratch;
+  ringMax[0] = heights[cy * SIDE + cx];
+  ringMin[0] = ringMax[0];
+  for (let distance = 1; distance <= reach; distance += 1) {
+    let max = Number.NEGATIVE_INFINITY;
+    let min = Number.POSITIVE_INFINITY;
+    const top = (cy - distance) * SIDE + cx;
+    const bottom = (cy + distance) * SIDE + cx;
+    for (let k = -distance; k <= distance; k += 1) {
+      const a = heights[top + k];
+      const b = heights[bottom + k];
+      const c = heights[(cy + k) * SIDE + cx - distance];
+      const d = heights[(cy + k) * SIDE + cx + distance];
+      max = Math.max(max, a, b, c, d);
+      min = Math.min(min, a, b, c, d);
+    }
+    ringMax[distance] = max;
+    ringMin[distance] = min;
+  }
+  let insideMax = ringMax[0];
+  let insideMin = ringMin[0];
+  for (let radius = 1; radius + 2 <= reach; radius += 1) {
+    insideMax = Math.max(insideMax, ringMax[radius]);
+    insideMin = Math.min(insideMin, ringMin[radius]);
+    const bandMax = Math.max(ringMax[radius + 1], ringMax[radius + 2]);
+    const bandMin = Math.min(ringMin[radius + 1], ringMin[radius + 2]);
+    const margin = Math.max(ARTEFACT_MIN_M, (bandMax - bandMin) / 2);
+    if (
+      insideMax > bandMax + margin &&
+      insideMin < bandMin - margin &&
+      highNextToLow(heights, cx, cy, radius, bandMax + margin, bandMin - margin)
+    ) {
+      markOutside(heights, cx, cy, radius, bandMax + margin / 2, bandMin - margin / 2, marks, marked);
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether ground two samples from (cx, cy) that is beyond `limit` (in `direction`) touches a
+ * neighbour of (cx, cy) that is beyond it too: a ridge (or gully) running out from the sample.
+ */
+function highGroundConnects(heights: Float32Array, cx: number, cy: number, direction: 1 | -1, limit: number): boolean {
+  for (let dy = -2; dy <= 2; dy += 1) {
+    for (let dx = -2; dx <= 2; dx += 1) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) !== 2 || direction * heights[(cy + dy) * SIDE + cx + dx] <= limit) {
+        continue;
+      }
+      // The neighbours of (cx, cy) that touch this sample.
+      for (let ny = Math.max(-1, dy - 1); ny <= Math.min(1, dy + 1); ny += 1) {
+        for (let nx = Math.max(-1, dx - 1); nx <= Math.min(1, dx + 1); nx += 1) {
+          if ((nx !== 0 || ny !== 0) && direction * heights[(cy + ny) * SIDE + cx + nx] > limit) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Needle: a lone sample higher (or lower) than every sample two and three away from it, by more
+ * than a NEEDLE_MAX_SLOPE slope over those two samples allows, in seven of the eight directions
+ * of the compass. The eighth may hold the next needle of a group, but not ground that connects
+ * to the sample (that is the end of a ridge). A ridge or a valley, however steep, continues in
+ * two directions and is never a needle. The neighbours that stand out of the
+ * ground around it by ARTEFACT_MIN_M too (the shoulders a resampling kernel gives a spike) go
+ * with it. Needles whose surroundings would leave the tile are not judged.
+ */
+function markNeedle(
+  heights: Float32Array,
+  cx: number,
+  cy: number,
+  direction: 1 | -1,
+  rise: number,
+  scratch: ArtefactScratch,
+  marks: Uint8Array,
+  marked: number[],
+): boolean {
+  if (cx < 3 || cy < 3 || cx > SIDE - 4 || cy > SIDE - 4) {
+    return false;
+  }
+  const limit = direction * heights[cy * SIDE + cx] - rise;
+  let highOctants = 0;
+  const { around } = scratch;
+  for (let k = 0; k < NEEDLE_RING.length; k += 1) {
+    const { dx, dy, octant } = NEEDLE_RING[k];
+    const height = direction * heights[(cy + dy) * SIDE + cx + dx];
+    around[k] = height;
+    if (height > limit) {
+      highOctants |= 1 << octant;
+    }
+  }
+  // More than one bit set: high ground in two or more directions.
+  if ((highOctants & (highOctants - 1)) !== 0) {
+    return false;
+  }
+  if (highOctants !== 0 && highGroundConnects(heights, cx, cy, direction, limit)) {
+    return false;
+  }
+  const ground = around.sort()[NEEDLE_RING.length / 2];
+  if (direction > 0) {
+    markOutside(heights, cx, cy, 1, ground + ARTEFACT_MIN_M, Number.NEGATIVE_INFINITY, marks, marked);
+  } else {
+    markOutside(heights, cx, cy, 1, Number.POSITIVE_INFINITY, -ground - ARTEFACT_MIN_M, marks, marked);
+  }
+  return true;
+}
+
+/**
+ * Whether (cx, cy) is a local maximum (1) or minimum (-1) that stands ARTEFACT_MIN_M or more out
+ * of the mean of its neighbours; 0 otherwise. Every artefact contains one.
+ */
+function localExtremum(heights: Float32Array, cx: number, cy: number): 1 | -1 | 0 {
+  const height = heights[cy * SIDE + cx];
+  let sum = 0;
+  let count = 0;
+  let max = Number.NEGATIVE_INFINITY;
+  let min = Number.POSITIVE_INFINITY;
+  for (let y = Math.max(0, cy - 1); y <= Math.min(SIDE - 1, cy + 1); y += 1) {
+    for (let x = Math.max(0, cx - 1); x <= Math.min(SIDE - 1, cx + 1); x += 1) {
+      if (x !== cx || y !== cy) {
+        const neighbour = heights[y * SIDE + x];
+        sum += neighbour;
+        count += 1;
+        max = Math.max(max, neighbour);
+        min = Math.min(min, neighbour);
+      }
+    }
+  }
+  const mean = sum / count;
+  if (height >= max && height - mean >= ARTEFACT_MIN_M) {
+    return 1;
+  }
+  if (height <= min && mean - height >= ARTEFACT_MIN_M) {
+    return -1;
+  }
+  return 0;
+}
+
+/**
+ * Replaces marked samples by inverse-distance-squared interpolation of the unmarked samples
+ * around them (the nearest FILL_MIN_SAMPLES or more, up to FILL_MAX_RADIUS away). All values are
+ * computed before any is written, so the fill does not depend on the order of the samples.
+ */
+function fillMarked(heights: Float32Array, marks: Uint8Array, marked: number[]): void {
+  const values = new Float64Array(marked.length);
+  for (let k = 0; k < marked.length; k += 1) {
+    const cx = marked[k] % SIDE;
+    const cy = (marked[k] - cx) / SIDE;
+    values[k] = heights[marked[k]];
+    for (let radius = 1; radius <= FILL_MAX_RADIUS; radius += 1) {
+      let sum = 0;
+      let weights = 0;
+      let count = 0;
+      for (let y = Math.max(0, cy - radius); y <= Math.min(SIDE - 1, cy + radius); y += 1) {
+        for (let x = Math.max(0, cx - radius); x <= Math.min(SIDE - 1, cx + radius); x += 1) {
+          const index = y * SIDE + x;
+          if (marks[index] === 0) {
+            const weight = 1 / ((x - cx) ** 2 + (y - cy) ** 2);
+            sum += heights[index] * weight;
+            weights += weight;
+            count += 1;
+          }
+        }
+      }
+      if (count >= FILL_MIN_SAMPLES || (radius === FILL_MAX_RADIUS && count > 0)) {
+        values[k] = sum / weights;
+        break;
+      }
+    }
+  }
+  for (let k = 0; k < marked.length; k += 1) {
+    heights[marked[k]] = values[k];
+    marks[marked[k]] = 0;
+  }
+}
+
+/**
+ * Correction 0: removes resampling artefacts (ringing and lone needles) from raw tile heights.
+ * Runs before the other corrections, on the data as published: the undershoot of a pattern at
+ * sea would otherwise be clamped away and leave its overshoot looking one-sided.
+ * @param y the tile's row: the size of a sample on the ground follows from its latitude.
+ * @returns the number of samples replaced.
+ */
+export function repairArtefacts(heights: Float32Array, z: number, y: number): number {
+  const metresPerSample = metresPerPixel(pixelYToLat((y + 0.5) * SIDE, z), z);
+  const needleRise = Math.max(ARTEFACT_MIN_M, 2 * metresPerSample * NEEDLE_MAX_SLOPE);
+  const marks = new Uint8Array(SIDE * SIDE);
+  const scratch: ArtefactScratch = {
+    ringMax: new Float64Array(RINGING_MAX_RADIUS + 3),
+    ringMin: new Float64Array(RINGING_MAX_RADIUS + 3),
+    around: new Float64Array(NEEDLE_RING.length),
+  };
+  let repaired = 0;
+  for (let pass = 0; pass < ARTEFACT_PASSES; pass += 1) {
+    const marked: number[] = [];
+    for (let cy = 0; cy < SIDE; cy += 1) {
+      for (let cx = 0; cx < SIDE; cx += 1) {
+        const extremum = localExtremum(heights, cx, cy);
+        if (extremum !== 0 && marks[cy * SIDE + cx] === 0) {
+          if (!markRinging(heights, cx, cy, scratch, marks, marked)) {
+            markNeedle(heights, cx, cy, extremum, needleRise, scratch, marks, marked);
+          }
+        }
+      }
+    }
+    if (marked.length === 0) {
+      break;
+    }
+    fillMarked(heights, marks, marked);
+    repaired += marked.length;
+  }
+  return repaired;
+}
+
+/**
+ * Correction 1: raises open water to its surface level. Returns the number of samples changed.
+ * @param published the heights as published, when correction 0 has already changed `heights`: a
+ *        sample of open water that was below the surface before or after that repair is raised
+ *        to it, so a repaired artefact at sea cannot take the height of the shore it was filled
+ *        from, nor sink below the water.
+ */
+export function clampOpenWater(
+  heights: Float32Array,
+  z: number,
+  x: number,
+  y: number,
+  published: Float32Array = heights,
+): number {
   const lats = tileRowLatitudesDeg(z, y);
   const lons = tileColLongitudesDeg(z, x);
   const cols = new Int32Array(TILE_SIZE);
@@ -69,7 +423,7 @@ export function clampOpenWater(heights: Float32Array, z: number, x: number, y: n
     const row = maskRow(lats[j]);
     const base = j * TILE_SIZE;
     for (let i = 0; i < TILE_SIZE; i += 1) {
-      const height = heights[base + i];
+      const height = Math.min(heights[base + i], published[base + i]);
       if (height < 0 && !maskCellIsLand(row, cols[i])) {
         const level = waterLevelOfOpenWater(lats[j], lons[i]);
         if (height < level) {
@@ -246,7 +600,9 @@ export function processTerrariumTile(
   y: number,
 ): ProcessedTile {
   const heights = decodeTerrariumPixels(pixels, channels);
-  clampOpenWater(heights, z, x, y);
+  const published = heights.slice();
+  repairArtefacts(heights, z, y);
+  clampOpenWater(heights, z, x, y, published);
   repairInvalidLand(heights);
   addGeoid(heights, z, x, y);
   return { heights, ...heightRange(heights) };

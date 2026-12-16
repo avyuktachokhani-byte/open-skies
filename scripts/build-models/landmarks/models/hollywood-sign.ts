@@ -17,8 +17,12 @@ import { beam, boxShape } from '../parts';
 import type { CollisionShape, LandmarkDefinition, LandmarkPart, PublishedDimension } from '../types';
 
 const PALETTE = {
-  /** The painted sheet-steel faces. */
-  white: { color: '#f4f3ef', metallic: 0, roughness: 0.7 },
+  /**
+   * The sheet-steel faces, repainted bright white (the 1978 sign and its 2005 and 2012 repaints):
+   * full white, semi-gloss, so the faces read white in the sun and a light grey in shade rather
+   * than the mid grey a 0.96 albedo with a matte finish gave in the app.
+   */
+  white: { color: '#ffffff', metallic: 0, roughness: 0.42 },
   /** The galvanised frames behind. */
   steel: { color: '#7d8084', metallic: 0.5, roughness: 0.6 },
   concrete: { color: '#a7a39a', metallic: 0, roughness: 0.9 },

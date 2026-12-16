@@ -16,6 +16,8 @@ export const MODELS_DIR = join(LANDMARKS_DIR, 'models');
 export const REPO_ROOT = join(LANDMARKS_DIR, '..', '..', '..');
 export const GLB_DIR = join(REPO_ROOT, 'public', 'models', 'landmarks');
 export const MANIFEST_PATH = join(REPO_ROOT, 'src', 'data', 'landmarkModels.ts');
+/** The copy of every model's `sources` for the About & credits screen (written with the manifest). */
+export const MODEL_SOURCES_PATH = join(REPO_ROOT, 'src', 'data', 'landmarkModelSources.ts');
 
 /** Largest allowed distance between a model's anchor and the landmark's list coordinate. */
 export const MAX_ANCHOR_OFFSET_M = 2000;
@@ -113,6 +115,10 @@ export function definitionProblems(def: LandmarkDefinition, fileId: string): str
   });
   const urls = new Set(def.sources.map((s) => s.url));
   if (urls.size === 0) problems.push('no sources');
+  for (const s of def.sources) {
+    // The credits screen links every source.
+    if (!/^https:\/\//.test(s.url)) problems.push(`source '${s.label}': ${s.url} is not an https:// address`);
+  }
   for (const d of def.dimensions) {
     if (!urls.has(d.source)) problems.push(`dimension '${d.what}': source ${d.source} is not in sources`);
   }
@@ -156,4 +162,36 @@ export function manifestEntry(def: LandmarkDefinition, summary: GlbSummary, byte
     bytes,
     nodes: summary.nodes,
   };
+}
+
+/**
+ * src/data/landmarkModelSources.ts: the `sources` of every model definition, in id order, for
+ * the About & credits screen. The definitions are build-time code (they import the glTF writer)
+ * and cannot go into the page bundle, so the CLI writes this copy with the manifest, and a unit
+ * test checks that the committed file equals it.
+ */
+export function modelSourcesSource(defs: readonly LandmarkDefinition[]): string {
+  let body = '';
+  for (const def of [...defs].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    body += `  ${JSON.stringify(def.id)}: [\n`;
+    for (const source of def.sources) {
+      body += `    { label: ${JSON.stringify(source.label)}, url: ${JSON.stringify(source.url)} },\n`;
+    }
+    body += '  ],\n';
+  }
+  return `/**
+ * Where each landmark model's dimensions, positions and orientation come from: a copy of the
+ * \`sources\` of scripts/build-models/landmarks/models/<id>.ts for every model in the manifest
+ * (src/data/landmarkModels.ts), for the About & credits screen. GENERATED with the manifest by
+ * scripts/build-models/landmarks/index.ts: do not edit by hand.
+ */
+
+export interface LandmarkModelSource {
+  label: string;
+  url: string;
+}
+
+export const LANDMARK_MODEL_SOURCES: Readonly<Record<string, readonly LandmarkModelSource[]>> = {
+${body}};
+`;
 }

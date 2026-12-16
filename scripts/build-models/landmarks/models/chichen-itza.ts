@@ -615,8 +615,9 @@ const definition: LandmarkDefinition = {
   id: 'chichen-itza',
   anchor: { latDeg: 20.6829906, lonDeg: -88.5686418 },
   anchorNote:
-    "Centre of El Castillo's base from its OpenStreetMap outline (way 33709730 and the stacked terrace parts), 88 m west " +
-    'and 145 m south of the list coordinate, which lies in the Great Plaza north-east of the pyramid.',
+    "Centre of El Castillo's base from its OpenStreetMap outline (way 33709730 and the stacked terrace parts), 0.2 m from the " +
+    'list coordinate (moved onto El Castillo by the coordinate check, src/data/landmarkVerification.ts; the owner\'s original ' +
+    'point lies in the Great Plaza 88 m east and 145 m north of the anchor).',
   headingDeg: 23.8,
   headingNote: "El Castillo's sides run at 23.8 and 113.8 degrees in OpenStreetMap; +Z is the side of the north stair with the serpent heads.",
   build: () => once().model,

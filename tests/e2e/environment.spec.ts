@@ -100,6 +100,64 @@ async function pressToolbar(page: Page, testId: string): Promise<void> {
   await page.getByTestId(testId).click();
 }
 
+/** Fixture ground height (flat sea-level patch) and the Earth radius there, metres. */
+const FIXTURE_GROUND_M = 0;
+const EARTH_RADIUS_M = 6_378_000;
+
+/** Pins the camera over the fixture and returns the picture's vertical profile after a few frames. */
+async function skyProfileAt(page: Page, heightM: number, pitchDeg: number) {
+  const point = fixturePointDeg(0, -6_000);
+  // Looking south: on this date at 14:00 the Moon stands 31 degrees up in the east, and its
+  // disc would read as an edge in the sky.
+  await page.evaluate((view) => window.__openSkies?.camera.pin(view), { ...point, heightM, headingDeg: 180, pitchDeg });
+  await waitFrames(page, 4);
+  return page.evaluate(() => {
+    const result = window.__openSkies?.environment?.skyProfile();
+    if (result === undefined) {
+      throw new Error('environment hook missing');
+    }
+    return result;
+  });
+}
+
+/**
+ * Smoothness of the sky between two elevations, measured on a 0.1 degree grid: the largest
+ * change of the luminance gradient between neighbouring half-degree windows (levels per degree).
+ * A band edge (a rule that switches haze off at some view angle) shows up as a kink.
+ */
+function skyKink(profile: { luminance: number[]; elevationDeg: number[] }, fromDeg: number, toDeg: number): number {
+  const points = profile.elevationDeg
+    .map((elevation, row) => ({ elevation, luminance: profile.luminance[row] }))
+    .filter((p) => p.elevation >= fromDeg && p.elevation <= toDeg)
+    .sort((a, b) => a.elevation - b.elevation);
+  const at = (elevation: number): number => {
+    let i = 1;
+    while (i < points.length - 1 && points[i].elevation < elevation) {
+      i += 1;
+    }
+    const a = points[i - 1];
+    const b = points[i];
+    const t = b.elevation === a.elevation ? 0 : (elevation - a.elevation) / (b.elevation - a.elevation);
+    return a.luminance + (b.luminance - a.luminance) * Math.min(Math.max(t, 0), 1);
+  };
+  const lo = points[0].elevation;
+  const hi = points[points.length - 1].elevation;
+  let worst = 0;
+  for (let e = lo; e + 1 <= hi; e += 0.1) {
+    const below = (at(e + 0.5) - at(e)) / 0.5;
+    const above = (at(e + 1) - at(e + 0.5)) / 0.5;
+    worst = Math.max(worst, Math.abs(above - below));
+  }
+  return worst;
+}
+
+/** Mean luminance of the rows whose view ray lies between two elevations. */
+function bandLuminance(profile: { luminance: number[]; elevationDeg: number[] }, fromDeg: number, toDeg: number): number {
+  const rows = profile.elevationDeg.flatMap((elevation, row) => (elevation >= fromDeg && elevation <= toDeg ? [profile.luminance[row]] : []));
+  expect(rows.length).toBeGreaterThan(0);
+  return rows.reduce((sum, value) => sum + value, 0) / rows.length;
+}
+
 /** Signed smallest difference a - b between two bearings, degrees. */
 function bearingDiff(a: number, b: number): number {
   return ((((a - b) % 360) + 540) % 360) - 180;
@@ -198,6 +256,33 @@ test.describe('environment', () => {
     expect(Math.abs(whiteOut.top - whiteOut.bottom)).toBeLessThan(0.08);
     expect(Math.abs(outside.top - outside.bottom)).toBeGreaterThan(Math.abs(whiteOut.top - whiteOut.bottom));
 
+    await expectClean(page, watch);
+  });
+
+  test('the sky has no edges: haze is continuous with view elevation, camera height and the horizon', async ({ page }) => {
+    const watch = await boot(page);
+    await setLocalTime(page, 14 * 60);
+    for (const preset of ['clear', 'haze']) {
+      await setWeather(page, preset);
+      // Looking up from the ground, from 1 km, 3 km and 9 km: the sky from a few degrees up is a
+      // smooth gradient (the old pass drew a hard-edged dark band above a pale one here).
+      for (const heightM of [20, 1_000, 3_000, 9_000]) {
+        const profile = await skyProfileAt(page, heightM, 15);
+        const top = Math.max(...profile.elevationDeg);
+        expect(skyKink(profile, 4, top), `${preset} at ${heightM} m`).toBeLessThan(4.5);
+      }
+    }
+    // Looking at the horizon from above the haze: the haze on the most distant ground meets the
+    // sky just above it without an edge (the old pass hazed the ground fully and the sky not at all).
+    await setWeather(page, 'clear');
+    for (const heightM of [3_000, 9_000]) {
+      const profile = await skyProfileAt(page, heightM, 0);
+      const horizonDeg = -Math.acos((EARTH_RADIUS_M + FIXTURE_GROUND_M) / (EARTH_RADIUS_M + profile.cameraHeightM)) * (180 / Math.PI);
+      const sky = bandLuminance(profile, horizonDeg + 0.15, horizonDeg + 0.3);
+      const ground = bandLuminance(profile, horizonDeg - 0.3, horizonDeg - 0.15);
+      expect(Math.abs(sky - ground), `horizon at ${heightM} m`).toBeLessThan(8);
+    }
+    await page.evaluate(() => window.__openSkies?.camera.unpin());
     await expectClean(page, watch);
   });
 

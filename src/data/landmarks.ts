@@ -2,10 +2,10 @@
  * The owner's 50 landmarks: where they are and what they are. Pure data, no imports.
  *
  * Coordinates are the owner's list (degrees, south / west negative), checked against
- * OpenStreetMap and by looking at each in the app; the four that were not on the landmark were
- * moved onto it (Chichén Itzá, Great Wall, Forbidden City, Oriental Pearl), with the evidence and
- * the owner's original in `src/data/landmarkVerification.ts`. They are the place to fly to and
- * the label position. Where one of our own 3D models stands there, its
+ * OpenStreetMap and by looking at each in the app; the five that were not on the landmark were
+ * moved onto it (Chichén Itzá, Great Wall, Forbidden City, Oriental Pearl, Petra's Treasury),
+ * with the evidence and the owner's original in `src/data/landmarkVerification.ts`. They are the
+ * place to fly to and the label position. Where one of our own 3D models stands there, its
  * placement (anchor, heading, collision) is in the generated model manifest
  * `src/data/landmarkModels.ts`, keyed by the same `id`.
  *
@@ -110,7 +110,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -122.4783,
     kind: 'structure',
     description: 'Suspension bridge of 1937 across the Golden Gate strait: 1 280 m main span, 227 m towers.',
-    suggestedView: { headingDeg: 280, distanceM: 2600, aglM: 350, targetAglM: 80 },
+    suggestedView: { headingDeg: 280, distanceM: 2000, aglM: 350, targetAglM: 80 },
   },
   {
     id: 'grand-canyon',
@@ -132,7 +132,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -118.3215,
     kind: 'mixed',
     description: 'Nine white letters, 13.7 m tall, on the slope of Mount Lee above Los Angeles.',
-    suggestedView: { headingDeg: 355, distanceM: 450, aglM: 200, targetAglM: 5 },
+    suggestedView: { headingDeg: 355, distanceM: 320, aglM: 120, targetAglM: 7 },
   },
   {
     id: 'las-vegas-strip',
@@ -209,7 +209,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: -54.4367,
     kind: 'mixed',
     description: 'Some 275 cascades of the Iguazu River along nearly 3 km, around the Devil’s Throat.',
-    suggestedView: { headingDeg: 170, distanceM: 1500, aglM: 350, targetAglM: 0 },
+    suggestedView: { headingDeg: 160, distanceM: 2200, aglM: 800, targetAglM: 0 },
   },
   // Europe
   {
@@ -364,7 +364,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 10.7498,
     kind: 'structure',
     description: 'Romanesque Revival palace of King Ludwig II on a crag above the Pöllat gorge, Bavaria.',
-    suggestedView: { headingDeg: 315, distanceM: 450, aglM: 100, targetAglM: 30 },
+    suggestedView: { headingDeg: 340, distanceM: 350, aglM: 80, targetAglM: 35 },
   },
   {
     id: 'matterhorn',
@@ -386,7 +386,7 @@ export const LANDMARKS: readonly Landmark[] = [
     lonDeg: 37.6231,
     kind: 'structure',
     description: 'Red Square in Moscow and St. Basil’s Cathedral of 1561 with its painted onion domes.',
-    suggestedView: { headingDeg: 0, distanceM: 300, aglM: 70, targetAglM: 25 },
+    suggestedView: { headingDeg: 315, distanceM: 300, aglM: 75, targetAglM: 22 },
   },
   {
     id: 'hagia-sophia',
@@ -416,11 +416,11 @@ export const LANDMARKS: readonly Landmark[] = [
     name: 'Petra',
     region: 'Middle East & Africa',
     country: 'Jordan',
-    latDeg: 30.3285,
-    lonDeg: 35.4444,
+    latDeg: 30.32208,
+    lonDeg: 35.45152,
     kind: 'mixed',
     description: 'Nabataean city carved into rose-red sandstone cliffs, reached through the Siq gorge.',
-    suggestedView: { headingDeg: 20, distanceM: 1500, aglM: 400, targetAglM: 0 },
+    suggestedView: { headingDeg: 243, distanceM: 300, aglM: 130, targetAglM: 18 },
   },
   {
     id: 'jerusalem-old-city',

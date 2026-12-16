@@ -41,6 +41,30 @@ describe('tile water masks', () => {
     expect(noisy[0]).toBe(255);
   });
 
+  it('keeps low land dry: water enclosed by land inside the tile is not open sea', () => {
+    // A 9 x 9 tile, all in an open-water cell, 3 m above the surface (a reclaimed waterfront)
+    // with one dip of the elevation data to the surface in the middle.
+    const size = 9;
+    const low = new Float32Array(size * size).fill(23);
+    low[4 * size + 4] = 20;
+    low[4 * size + 5] = 20;
+    expect([...tileWaterMask(low, size, BOUNDS, () => 20)]).toEqual([0]);
+    // The same dip with a channel to the edge of the tile (diagonal steps count) is a harbour.
+    for (const [row, col] of [
+      [3, 6],
+      [2, 7],
+      [1, 7],
+      [0, 7],
+    ]) {
+      low[row * size + col] = 20;
+    }
+    const harbour = tileWaterMask(low, size, BOUNDS, () => 20);
+    expect(harbour[4 * size + 4]).toBe(255);
+    expect(harbour[4 * size + 5]).toBe(255);
+    expect(harbour[0 * size + 7]).toBe(255);
+    expect(harbour[0]).toBe(0);
+  });
+
   it('uses the compact one-byte forms for all-land and all-water tiles', () => {
     expect([...tileWaterMask(grid(() => 20), SIZE, BOUNDS, () => null)]).toEqual([0]);
     expect([...tileWaterMask(grid(() => 20), SIZE, BOUNDS, () => 20)]).toEqual([255]);

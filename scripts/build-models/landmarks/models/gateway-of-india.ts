@@ -28,6 +28,7 @@ type Parts = Partial<Record<Mat, Soup>>;
 
 const WIKI = 'https://en.wikipedia.org/wiki/Gateway_of_India';
 const OSM = 'https://www.openstreetmap.org/way/28845634';
+const OSM_PLAZA = 'https://www.openstreetmap.org/relation/6356858';
 
 function put(parts: Parts, m: Mat, soup: Soup): void {
   const s = parts[m];
@@ -62,6 +63,9 @@ const TURRETS: [number, number][] = [
   [8.35, 7.7],
 ];
 const GREAT: ArchSpec = { m: 1.0, a: 4.3, sill: 0, spring: 8.0, rise: 5.6 };
+/** The harbour wall reaches 1.5 m below sea level (the plaza is at 4.5 m); 15 steps of 0.3 m go down to the water. */
+const SEA_BED_Y = -6;
+const STEPS = 15;
 /** The promontory from OpenStreetMap's coastline: the plaza ends at the harbour wall, with the steps in the middle. */
 const PROMONTORY: [number, number][] = [
   [31.7, -22.2],
@@ -126,18 +130,18 @@ function generate(): { model: Model; shapes: CollisionShape[] } {
   const model = new Model('gateway-of-india', PALETTE);
   const shapes: CollisionShape[] = [];
 
-  // The plaza on the promontory, its harbour wall and the steps down to the water.
+  // The plaza on the promontory, its harbour wall down into the water and the steps down to it.
   const platform: Parts = {};
   put(platform, 'paving', extrude(PROMONTORY, -0.6, 0.15));
-  put(platform, 'seawall', extrude(PROMONTORY, -4, -0.6));
+  put(platform, 'seawall', extrude(PROMONTORY, SEA_BED_Y, -0.6));
   const steps = new Soup();
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < STEPS; i++) {
     const z = 20.3 + i * 0.58;
-    steps.append(box([-6.4, -4, z], [7.7, 0.15 - (i + 1) * 0.3, z + 0.58]));
+    steps.append(box([-6.4, SEA_BED_Y, z], [7.7, 0.15 - (i + 1) * 0.3, z + 0.58]));
   }
   put(platform, 'seawall', steps);
   model.add(model.node('platform', [0, 0, 0]), platform as Record<string, Soup>, 30);
-  shapes.push({ kind: 'box', centre: [0, -1.925, -0.85], size: [63.5, 4.15, 42.7] });
+  shapes.push({ kind: 'box', centre: [0, (SEA_BED_Y + 0.15) / 2, -0.85], size: [63.5, 0.15 - SEA_BED_Y, 42.7] });
 
   // The central block: the great arch through it, the piers on either side of each arch face,
   // the mouldings, the bracket course under the attic, the attic with its inscription panels.
@@ -216,19 +220,60 @@ function once(): { model: Model; shapes: CollisionShape[] } {
 }
 
 /**
- * The 30 m elevation data reads 0-4 m over the plaza. The plaza (the promontory and the square
- * behind it, bounded by the harbour on either side) is levelled at 3.5 m above sea level.
+ * The 30 m elevation data cannot hold a quay: it reads 0-4 m both over the plaza and over the
+ * harbour in front of it (3.8 m 40 m out, where the water is), so the harbour wall and the steps
+ * were buried in a slope of "sea". Two zones, in this order:
+ *   1. the harbour round the promontory, from the coastline (OpenStreetMap) 150 m out, at sea level;
+ *   2. the Apollo Bunder plaza, the OpenStreetMap pedestrian area (relation 6356858, Apollo
+ *      Bandar: the promontory and the square behind it to the Taj), at 4.5 m above sea level with
+ *      a sharp edge: the harbour wall. The streets round its landward side read 4.3-5.0 m in the
+ *      data, so it joins them flush.
+ * The open-water clamp (terrain/terrarium.ts) runs when a tile is decoded, before the TerrainStore
+ * applies the zones, so it cannot undo them.
  */
+const PLAZA_MSL = 4.5;
+/** The Apollo Bunder pedestrian area (OpenStreetMap relation 6356858, Apollo Bandar), model frame. */
+const PLAZA: [number, number][] = [
+  [-31.4, -96.7],
+  [-6.8, -102.5],
+  [6.8, -102.5],
+  [23.3, -96.0],
+  [50.5, -96.9],
+  [62.3, -86.3],
+  [60.9, -84.5],
+  [92.5, -59.8],
+  [93.0, -55.8],
+  ...PROMONTORY.slice(0, -2),
+  [-31.7, -19.2],
+  [-40.0, -24.3],
+  [-37.5, -27.4],
+  [-72.8, -45.6],
+  [-83.0, -47.2],
+  [-82.4, -51.7],
+  [-50.7, -68.3],
+  [-36.8, -82.4],
+];
+/** The harbour from the coastline (OpenStreetMap's ocean edge round the plaza) out to 150 m. */
+const HARBOUR: [number, number][] = [
+  [-130, -60],
+  [-90.9, -46.3],
+  [-83.0, -47.2],
+  [-72.8, -45.6],
+  [-37.5, -27.4],
+  [-40.0, -24.3],
+  [-31.7, -19.2],
+  ...PROMONTORY.slice(0, -2).reverse(),
+  [93.0, -55.8],
+  [96.5, -53.8],
+  [99.2, -54.6],
+  [100.5, -57.1],
+  [130, -60],
+  [130, 150],
+  [-130, 150],
+];
 const terrain: LandmarkTerrainZone[] = [
-  {
-    shape: {
-      kind: 'polygon',
-      points: [...PROMONTORY.slice(0, -1), [-31.7, -19.0], [-39.9, -24.5], [-37.5, -27.0], [-60, -39], [-60, -70], [60, -70], [60, -38]],
-    },
-    mode: 'flatten',
-    heightMslM: 3.5,
-    blendM: 12,
-  },
+  { shape: { kind: 'polygon', points: HARBOUR }, mode: 'flatten', heightMslM: 0, blendM: 25 },
+  { shape: { kind: 'polygon', points: PLAZA }, mode: 'flatten', heightMslM: PLAZA_MSL, blendM: 0 },
 ];
 
 const dimensions: PublishedDimension[] = [
@@ -264,6 +309,7 @@ const definition: LandmarkDefinition = {
   sources: [
     { label: 'Gateway of India (Wikipedia): 26 m high, central dome 15 m in diameter, yellow basalt, four turrets, jali screens, steps to the sea', url: WIKI },
     { label: 'OpenStreetMap: the monument\'s outline and 3D parts (central block, side halls, turrets, dome) and the coastline of Apollo Bunder', url: OSM },
+    { label: 'OpenStreetMap: the Apollo Bandar pedestrian area, the outline of the plaza held at 4.5 m', url: OSM_PLAZA },
   ],
   dimensions,
 };

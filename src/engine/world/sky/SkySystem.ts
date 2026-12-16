@@ -35,7 +35,8 @@ import type { EngineSubsystem } from '../../Engine';
 import { IN_CLOUD_VISIBILITY_M, type AircraftFix, type WeatherSystem } from '../weather/WeatherSystem';
 import type { WorldViewer } from '../viewer';
 import type { QualityManager } from '../qualityApplier';
-import { AtmosphereFx, extinctionForVisibility } from './atmosphereFx';
+import { AtmosphereFx } from './atmosphereFx';
+import { extinctionForVisibility, hazeProfile, hazeViewpoint } from './hazeOptics';
 import { hazeColor, sceneGrade } from './grading';
 import { daylightFactor, solarDay, solarPosition } from './solar';
 import { sunAzimuthElevation } from './sunDirection';
@@ -47,8 +48,11 @@ const REAL_TIME_TOLERANCE_MS = 2_000;
 const FOREIGN_SET_MS = 60_000;
 /** How often the UI store is refreshed, seconds. */
 const PUBLISH_INTERVAL_S = 0.5;
-/** Sky pixels are treated as this far away inside the haze layer, metres. */
-const SKY_HAZE_DISTANCE_M = 60_000;
+/**
+ * Share of the clear-air haze layer added over the sky: none, because Cesium's sky atmosphere
+ * already draws the clear air (the boundary-layer haze is all ours).
+ */
+const SKY_ALOFT_SHARE = 0;
 /** Shadows need a sun at least this high and at least this much direct sunlight. */
 const SHADOW_MIN_SUN_DEG = 3;
 const SHADOW_MIN_SUNLIGHT = 0.6;
@@ -86,6 +90,13 @@ export class SkySystem implements EngineSubsystem {
   private disposed = false;
   private readonly scratchUp = new Cartesian3();
   private readonly scratchTime = new JulianDate();
+  private readonly removePreRender: () => void;
+  /** Ellipsoidal height of the ground the haze is reckoned from (the weather's regional ground). */
+  private hazeReferenceM = 0;
+  /** The overcast deck (ellipsoidal heights), or null. */
+  private slab: { baseM: number; topM: number } | null = null;
+  /** What the haze colour depends on besides the camera height. */
+  private hazeLight = { elevation: 45, whiteness: 0, sunlight: 1 };
   private zoneCache: { latKey: number; lonKey: number; zone: LocalZone } | null = null;
 
   constructor(options: SkySystemOptions) {
@@ -95,6 +106,9 @@ export class SkySystem implements EngineSubsystem {
     this.aircraft = options.aircraft;
     this.now = options.now ?? (() => Date.now());
     this.fx = new AtmosphereFx(this.viewer.scene.postProcessStages);
+    // The camera-dependent part of the pass is set from the camera exactly as it is rendered:
+    // other systems (the e2e camera pin, for one) may still move it after this system's frame.
+    this.removePreRender = this.viewer.scene.preRender.addEventListener(() => this.updateCamera());
     this.setRealTime(true);
   }
 
@@ -218,7 +232,7 @@ export class SkySystem implements EngineSubsystem {
     this.cameraSunElevation = solarPosition(nowMs, cameraLat, cameraLon).elevationDeg;
     this.weather.setSunElevation(this.cameraSunElevation);
 
-    this.updateFx(cameraCarto.height);
+    this.updateFx();
     this.updateShadows();
 
     this.sincePublish += dtReal;
@@ -232,17 +246,46 @@ export class SkySystem implements EngineSubsystem {
       return;
     }
     this.disposed = true;
+    this.removePreRender();
     if (!this.viewer.isDestroyed()) {
       this.fx.dispose();
     }
   }
 
-  private updateFx(cameraHeightM: number): void {
+  /** The weather- and sun-driven part of the pass (once per frame). */
+  private updateFx(): void {
     const view = this.weather.view;
     const preset = view.preset;
     const params = this.fx.params;
-    const camera = this.viewer.camera;
 
+    const elevation = this.cameraSunElevation;
+    const sunlight = view.sunlight;
+    this.hazeLight = { elevation, whiteness: preset.hazeWhiteness, sunlight };
+    const profile = hazeProfile(preset);
+    params.hazeExtinction = profile.hazeExtinction;
+    params.hazeScaleHeightM = profile.hazeScaleHeightM;
+    params.aloftExtinction = profile.aloftExtinction;
+    params.aloftScaleHeightM = profile.aloftScaleHeightM;
+    params.skyAloftShare = SKY_ALOFT_SHARE;
+    this.hazeReferenceM = view.groundRefM;
+    this.slab = view.slab;
+
+    params.localCloudExtinction = view.cameraCumulus * extinctionForVisibility(IN_CLOUD_VISIBILITY_M);
+    params.cloudColor = this.weather.insideColour();
+
+    const grade = sceneGrade(elevation, sunlight);
+    params.grade = grade.grade;
+    params.desaturate = grade.desaturate;
+    this.updateCamera();
+  }
+
+  /** The camera-dependent part of the pass: local up in eye coordinates, camera height, the slab around it. */
+  private updateCamera(): void {
+    if (this.disposed) {
+      return;
+    }
+    const params = this.fx.params;
+    const camera = this.viewer.camera;
     const up = Ellipsoid.WGS84.geodeticSurfaceNormal(camera.positionWC, this.scratchUp);
     Matrix4.multiplyByPointAsVector(camera.viewMatrix, up, up);
     Cartesian3.normalize(up, up);
@@ -250,16 +293,15 @@ export class SkySystem implements EngineSubsystem {
     params.upEC.y = up.y;
     params.upEC.z = up.z;
 
-    const elevation = this.cameraSunElevation;
-    const sunlight = view.sunlight;
-    params.hazeColor = hazeColor(elevation, preset.hazeWhiteness, sunlight);
-    params.hazeExtinction = extinctionForVisibility(preset.visibilityM);
-    params.aloftExtinction = extinctionForVisibility(preset.visibilityAloftM);
-    params.hazeTopAboveCameraM = view.groundRefM + preset.hazeTopAglM - cameraHeightM;
-    params.skyDistanceM = SKY_HAZE_DISTANCE_M;
+    const cameraHeightM = camera.positionCartographic.height;
+    const viewpoint = hazeViewpoint(cameraHeightM, this.hazeReferenceM);
+    params.cameraRadiusM = viewpoint.radiusM;
+    params.cameraAltitudeM = viewpoint.altitudeM;
+    const light = this.hazeLight;
+    params.hazeColor = hazeColor(light.elevation, light.whiteness, light.sunlight, viewpoint.altitudeM);
 
-    const slab = view.slab;
-    if (slab !== null && view.cameraInSlab) {
+    const slab = this.slab;
+    if (slab !== null && cameraHeightM > slab.baseM && cameraHeightM < slab.topM) {
       params.slabExtinction = extinctionForVisibility(IN_CLOUD_VISIBILITY_M);
       params.slabBottomAboveCameraM = slab.baseM - cameraHeightM;
       params.slabTopAboveCameraM = slab.topM - cameraHeightM;
@@ -268,12 +310,6 @@ export class SkySystem implements EngineSubsystem {
       params.slabBottomAboveCameraM = 0;
       params.slabTopAboveCameraM = 0;
     }
-    params.localCloudExtinction = view.cameraCumulus * extinctionForVisibility(IN_CLOUD_VISIBILITY_M);
-    params.cloudColor = this.weather.insideColour();
-
-    const grade = sceneGrade(elevation, sunlight);
-    params.grade = grade.grade;
-    params.desaturate = grade.desaturate;
   }
 
   /** Shadows only where there is a sun to cast them: off at night and under the overcast. */

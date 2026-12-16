@@ -243,8 +243,10 @@ Zustand, Zod, ws, ioredis, earcut, pbf, @mapbox/vector-tile (MIT / ISC / BSD-3-C
 
 - **Imagery** is the 2016 Sentinel-2 cloudless mosaic at about 10 m per pixel. It is blurry
   below about 500 m and shows the world as it was in 2016 (newer EOX vintages are not licensed
-  for this use). The free endpoint has no uptime guarantee; when it or the terrain host fails,
-  the game falls back to the bundled offline globe and says so.
+  for this use). The mosaic has visible seams between source scenes, most obvious on water (for
+  example blocky colour patches in San Francisco Bay under the Golden Gate). The free endpoint has
+  no uptime guarantee; when it or the terrain host fails, the game falls back to the bundled
+  offline globe and says so.
 - **Terrain** has a resolution of about 30 m. It is partly a surface model, so in places it
   includes tree canopy, smooths narrow gorges and puts mounds where buildings stand. Several
   landmarks correct it locally with terrain zones (Giza, Palm Jumeirah, Mont-Saint-Michel,
@@ -254,15 +256,28 @@ Zustand, Zod, ws, ioredis, earcut, pbf, @mapbox/vector-tile (MIT / ISC / BSD-3-C
   - Beyond 85° latitude the terrain is synthetic.
   - The terrain has no relief shading of its own; relief comes only from the imagery.
   - Low coastal land next to the sea is raised to 0 m.
+  - Some published tiles have bad samples at certain zoom levels (no-data holes with ringing
+    around them, single-sample needles). The game repairs the clear cases when it decodes a tile,
+    but smaller ones remain, for example a 128 m spike in Hong Kong harbour, lobes of up to 90 m
+    near Victoria Falls and a 120 m mound a few kilometres from the Taj Mahal. Patterns within
+    3 samples of a tile edge are not checked.
+- **Sky and haze** use our own two-layer haze model on top of Cesium's sky. At dusk, looking
+  away from the sun from high altitude, the sky just above the horizon is too dark, the dusk haze
+  colour does not change with the view direction, and from altitude a thin bright line can show
+  above the haze.
 - **Water** is drawn on the open sea only; lakes and rivers have none, except the waterfall models.
 - **Buildings** are OpenStreetMap footprints extruded to their mapped heights, with flat roofs and
   no textures. Their quality follows the local OSM mapping.
 - **Landmark models** are simplified, and each model file lists its estimates. Notably:
-  - The Iguazu model shows only the Devil's Throat.
-  - Hollywood's orientation and some secondary heights (Chichén Itzá, Angkor, Forbidden City)
-    are estimates.
+  - At Iguazu the falls follow the mapped brink (the Devil's Throat, the Argentine arc,
+    San Martín to Bossetti and the Brazilian falls) as continuous curtains, without the real gaps
+    of rock and forest between them. No source gives the water level below each fall, so the
+    whole lower river is one level and every fall drops 82 m.
+  - Hollywood's orientation comes from the terrain contour (no outline of the letters is mapped),
+    and some secondary heights (Chichén Itzá, Angkor, Forbidden City) are estimates.
   - Santorini's cave houses are generated, not mapped.
-  - Petra's Siq is modelled rock, because the elevation data has no canyon.
+  - Petra's Siq is modelled rock, because the elevation data has no canyon; its walls look
+    blocky rather than like natural rock.
 - **Local time** uses civil time zones, looked up offline. About 0.7 % of places get the wrong UTC
   offset. Known cases:
   - Petra is one hour off in winter.

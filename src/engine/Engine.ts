@@ -102,6 +102,7 @@ import { ControlState } from './input/controls';
 import { DirectInputMixer } from './input/directInput';
 import { GamepadInput } from './input/gamepad';
 import { KeyboardInput } from './input/keyboard';
+import { applyInvertPitch } from './input/pitchInversion';
 import { TouchInput } from './input/touch';
 import { FIXED_DT, FixedStepLoop, MAX_FRAME_DT } from './loop';
 import { AudioSystem } from './audio/AudioSystem';
@@ -278,7 +279,6 @@ export class Engine {
       settings.handlingMode ?? INITIAL_FLIGHT_STATE.handlingMode,
     );
     this.keyboard = new KeyboardInput(this.controls, (action) => this.onKeyAction(action));
-    this.keyboard.setInvertPitch(settings.invertPitch ?? false);
     this.keyboard.setBindings(settings.keyBindings ?? {});
     this.directInput = new DirectInputMixer(this.controls);
     this.touch = new TouchInput(this.directInput);
@@ -287,6 +287,8 @@ export class Engine {
       controls: this.controls,
       onPress: (action) => this.performAction(action),
     });
+    // Invert pitch flips the pitch keys, the controllers' sticks and the on-screen stick alike.
+    applyInvertPitch([this.keyboard, this.gamepad, this.touch], settings.invertPitch ?? false);
     this.aircraft = new AircraftRenderer(this.viewer.scene, this.flight);
     this.aircraft.setAircraft(aircraftId);
     this.cameras = new CameraRig(this.viewer.camera, this.viewer.canvas, this.flight, this.world.ground);
@@ -542,7 +544,7 @@ export class Engine {
       this.setHandlingMode(settings.handlingMode);
     }
     if (settings.invertPitch !== undefined) {
-      this.keyboard.setInvertPitch(settings.invertPitch);
+      applyInvertPitch([this.keyboard, this.gamepad, this.touch], settings.invertPitch);
     }
     if (settings.keyBindings !== undefined) {
       this.keyboard.setBindings(settings.keyBindings);

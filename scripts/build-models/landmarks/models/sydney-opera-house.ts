@@ -24,10 +24,14 @@ import type { CollisionShape, LandmarkDefinition, PublishedDimension } from '../
 
 const PALETTE = {
   /** Glossy white and matte cream tiles of the shells (the chevron pattern reads as stripes). */
-  shell: { color: '#f2f0ea', metallic: 0, roughness: 0.3, doubleSided: true },
-  shellCream: { color: '#e8e3d6', metallic: 0, roughness: 0.55, doubleSided: true },
-  /** Bronze-tinted glass walls. */
-  glass: { color: '#6a6156', metallic: 0.5, roughness: 0.12, doubleSided: true },
+  shell: { color: '#f7f6f2', metallic: 0, roughness: 0.35, doubleSided: true },
+  shellCream: { color: '#ede8dc', metallic: 0, roughness: 0.5, doubleSided: true },
+  /**
+   * Topaz (bronze-tinted) glass walls. In daylight they read as a mid bronze-grey with the sky in
+   * them, not black: a dielectric of that tone (a metallic, near-mirror glass rendered almost
+   * black in the app, which made the north and south ends of every shell look dark).
+   */
+  glass: { color: '#8c8272', metallic: 0, roughness: 0.22, doubleSided: true },
   /** Podium walls (reconstituted granite panels) and its paving. */
   podium: { color: '#b49a82', metallic: 0, roughness: 0.85 },
   paving: { color: '#a8927d', metallic: 0, roughness: 0.9 },
@@ -74,6 +78,10 @@ interface Shell {
 }
 
 const T_STEPS = 14;
+/** How far the top of a shell's open end overhangs its base line, as a share of the shell's length. */
+const LEAN = 0.22;
+/** The glass walls hang this far inside the open end, under the shell's lip (metres along the axis). */
+const GLASS_RECESS = 3.5;
 
 /** Half-width of a shell's base at t (back point 0, front 1): its base edges bow outward. */
 function halfWidthAt(s: ShellSpec, t: number): number {
@@ -89,7 +97,7 @@ function shellPoint(s: ShellSpec, t: number, u: number, k = 1): V3 {
   const h = (s.apex - PODIUM) * Math.sin((t * Math.PI) / 2) * k;
   const y = h * Math.pow(Math.max(0, 1 - Math.abs(u)), 0.55);
   // The front leans out over its base line (the open end of the shell overhangs).
-  const lean = 0.16 * Math.abs(len) * (y / (s.apex - PODIUM)) * t * t;
+  const lean = LEAN * Math.abs(len) * (y / (s.apex - PODIUM)) * t * t;
   const a = along + lean;
   const [dx, dz] = s.dir;
   // Across: 90 degrees to the left of the direction (+X when the direction is +Z).
@@ -114,19 +122,21 @@ function shell(s: ShellSpec): Shell {
       (j % 2 === 0 ? shellSoup : cream).quad(rows[i][j], rows[i + 1][j], rows[i + 1][j + 1], rows[i][j + 1]);
     }
   }
-  // The open end: a rim (the depth of the ribs) and the glass wall inside it.
+  // The open end: a rim (the depth of the ribs) and, set back under the shell's lip, the glass wall.
   const outer: V3[] = [];
   const inner: V3[] = [];
+  const pane: V3[] = [];
+  const tg = 1 - GLASS_RECESS / Math.abs(s.front - s.back);
   for (let j = 0; j <= U_STEPS; j++) {
     const u = -1 + (2 * j) / U_STEPS;
     outer.push(shellPoint(s, 1, u));
-    const p = shellPoint(s, 1, u, 0.94);
-    inner.push(p);
+    inner.push(shellPoint(s, 1, u, 0.94));
+    pane.push(shellPoint(s, tg, u, 0.97));
   }
   const facing: V3 = [s.dir[0], 0, s.dir[1]];
   const rim = new Soup();
   for (let j = 0; j < U_STEPS; j++) rim.quad(outer[j], inner[j], inner[j + 1], outer[j + 1]);
-  const glass = polygon(inner, facing);
+  const glass = polygon(pane, facing);
   return { surface: { shell: shellSoup, cream }, glass, rim: rim.orientToward(facing) };
 }
 

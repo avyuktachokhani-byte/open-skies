@@ -3,6 +3,7 @@
  * Time of day, weather, wind, the sound engine and a brightness probe, for
  * tests/e2e/environment.spec.ts.
  */
+import { Cartesian3, Ellipsoid, PerspectiveFrustum } from 'cesium';
 import type { AudioStatus, AudioSystem } from '../../audio/AudioSystem';
 import type { OpenSkiesE2E } from '../../e2eHook';
 import type { Vec3 } from '@/sim/types';
@@ -60,6 +61,15 @@ export interface E2EBrightness {
   bottom: number;
 }
 
+export interface E2ESkyProfile {
+  /** Per row of the picture, top to bottom: mean luminance 0..255 of the middle quarter of the row. */
+  luminance: number[];
+  /** Per row: elevation above the camera's local horizontal of the view ray through the middle of the row, degrees. */
+  elevationDeg: number[];
+  /** Camera height (ellipsoidal), metres. */
+  cameraHeightM: number;
+}
+
 export interface E2EEnvironment {
   readonly sky: E2ESky;
   /** Local date 'YYYY-MM-DD' and minutes after local midnight at the aircraft. */
@@ -75,6 +85,8 @@ export interface E2EEnvironment {
   readonly audio: AudioStatus;
   /** Renders a frame and measures the picture (canvas read-back, downsampled). */
   measureBrightness(): E2EBrightness;
+  /** Renders a frame and reads back a full-resolution vertical profile of the picture (sky tests). */
+  skyProfile(): E2ESkyProfile;
 }
 
 declare module '../../e2eHook' {
@@ -100,6 +112,7 @@ const PROBE_HEIGHT = 54;
 export function installEnvironmentE2E(api: OpenSkiesE2E, sources: EnvironmentE2ESources): () => void {
   const { viewer, sky, weather, audio } = sources;
   let probe: CanvasRenderingContext2D | null = null;
+  let strip: CanvasRenderingContext2D | null = null;
 
   const environment: E2EEnvironment = {
     get sky(): E2ESky {
@@ -194,6 +207,47 @@ export function installEnvironmentE2E(api: OpenSkiesE2E, sources: EnvironmentE2E
         }
       }
       return { mean: (top + bottom) / (2 * half), top: top / half, bottom: bottom / half };
+    },
+    skyProfile: () => {
+      const canvas = viewer.canvas;
+      const width = canvas.width;
+      const height = canvas.height;
+      const stripWidth = Math.max(4, Math.round(width / 4));
+      if (strip === null || strip.canvas.width !== stripWidth || strip.canvas.height !== height) {
+        const element = document.createElement('canvas');
+        element.width = stripWidth;
+        element.height = height;
+        strip = element.getContext('2d', { willReadFrequently: true });
+        if (strip === null) {
+          throw new Error('2D canvas is unavailable');
+        }
+      }
+      // Read the drawing buffer in the same task as the render, before it is presented.
+      viewer.render();
+      strip.drawImage(canvas, Math.round((width - stripWidth) / 2), 0, stripWidth, height, 0, 0, stripWidth, height);
+      const { data } = strip.getImageData(0, 0, stripWidth, height);
+      const luminance: number[] = [];
+      for (let row = 0; row < height; row += 1) {
+        let sum = 0;
+        for (let i = row * stripWidth * 4; i < (row + 1) * stripWidth * 4; i += 4) {
+          sum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+        }
+        luminance.push(sum / stripWidth);
+      }
+      // The ray through the middle of each row, from the camera's own frustum and orientation.
+      const camera = viewer.camera;
+      const frustum = camera.frustum;
+      const fovy = frustum instanceof PerspectiveFrustum && frustum.fovy !== undefined ? frustum.fovy : Math.PI / 3;
+      const up = Ellipsoid.WGS84.geodeticSurfaceNormal(camera.positionWC, new Cartesian3());
+      const ray = new Cartesian3();
+      const elevationDeg: number[] = [];
+      for (let row = 0; row < height; row += 1) {
+        const t = (1 - (2 * (row + 0.5)) / height) * Math.tan(fovy / 2);
+        Cartesian3.add(camera.directionWC, Cartesian3.multiplyByScalar(camera.upWC, t, ray), ray);
+        Cartesian3.normalize(ray, ray);
+        elevationDeg.push((Math.asin(Math.min(Math.max(Cartesian3.dot(ray, up), -1), 1)) * 180) / Math.PI);
+      }
+      return { luminance, elevationDeg, cameraHeightM: camera.positionCartographic.height };
     },
   };
 

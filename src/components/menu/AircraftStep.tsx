@@ -86,6 +86,7 @@ export function AircraftStep({ draft }: { draft: MenuDraft }) {
           width={THUMB_WIDTH * 2}
           height={THUMB_HEIGHT * 2}
           unoptimized
+          loading="eager"
           draggable={false}
         />
         <h3 className={styles.detailName}>{selected.name}</h3>

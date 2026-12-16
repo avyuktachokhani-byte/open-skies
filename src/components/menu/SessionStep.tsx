@@ -81,6 +81,7 @@ export function SessionStep({ draft, fly }: { draft: MenuDraft; fly: (target?: F
           width={240}
           height={135}
           unoptimized
+          loading="eager"
           draggable={false}
         />
         <dl className={styles.briefingList}>
