@@ -141,8 +141,13 @@ the only ones who can join rooms on that preview. To fly with friends:
 - share a preview with a Shareable Link (the deployment's *Share* button); or
 - turn off Vercel Authentication for previews.
 
-For automated tests against a protected preview, use *Protection Bypass for Automation* and send
-its secret in the `x-vercel-protection-bypass` header.
+For automated tests against a protected preview, no protection change is needed. Pull the
+project's development variables (`vercel env pull .env.local --yes`), which include a short-lived
+`VERCEL_OIDC_TOKEN`, and send it in the `x-vercel-trusted-oidc-idp-token` header, scoped to the
+preview's origin. This is how this project's previews were tested. The Playwright suite runs
+against a deployment through `PLAYWRIGHT_BASE_URL`, and against a preview the multiplayer test
+forces its reconnect from the client, since a deployment has no test hooks. Never commit or print
+the token.
 
 Preview builds also load Vercel's toolbar. Its sources are allowed in the Content Security Policy
 only on previews; set `VERCEL_PREVIEW_FEEDBACK_ENABLED=0` to turn it off.
