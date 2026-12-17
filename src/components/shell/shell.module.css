@@ -122,6 +122,13 @@
   }
 }
 
+/* With scripting switched off the noscript line below says why instead. */
+@media (scripting: none) {
+  .loadingSlow {
+    display: none;
+  }
+}
+
 .loadingReload {
   color: var(--color-text);
   text-decoration: underline;

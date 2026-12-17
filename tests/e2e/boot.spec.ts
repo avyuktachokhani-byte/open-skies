@@ -505,10 +505,12 @@ test.describe('the page itself cannot start', () => {
   test('its scripts never arrive: after a minute the loading screen says so, and its reload link starts the game', async ({
     page,
   }) => {
-    // Every script chunk of the page is dropped, as a download cut off on the way would be: the
-    // server-rendered loading screen is all there is, and no script can run to change it.
+    // Every script of the page is dropped, as a download cut off on the way would be (its style
+    // sheets, which live beside the scripts, still arrive): the server-rendered loading screen is
+    // all there is, and no script can run to change it.
+    const isScript = (url: URL) => url.pathname.startsWith('/_next/') && url.pathname.endsWith('.js');
     const dropScripts = (route: Route) => route.abort('connectionreset');
-    await page.route('**/_next/static/chunks/**', dropScripts);
+    await page.route(isScript, dropScripts);
     await page.goto('/?e2e=1&world=fixture');
 
     const overlay = page.getByTestId('loading-overlay');
@@ -525,7 +527,7 @@ test.describe('the page itself cannot start', () => {
     expect(await page.evaluate(() => window.__openSkies)).toBeUndefined();
 
     // The link is a plain reload of the same address: with the scripts back, the game starts.
-    await page.unroute('**/_next/static/chunks/**', dropScripts);
+    await page.unroute(isScript, dropScripts);
     const watch = watchPage(page);
     await page.getByRole('link', { name: 'reload the page' }).click();
     await page.waitForFunction(() => window.__openSkies !== undefined, undefined, { timeout: 120_000 });
@@ -548,7 +550,12 @@ test.describe('the page itself cannot start', () => {
     });
     const page = await context.newPage();
     await page.goto('/?e2e=1&world=fixture');
-    await expect(page.getByText('Open Skies needs JavaScript. Turn it on in your browser and reload the page.')).toBeVisible();
+    // (Playwright's text locators skip <noscript> content, so the line is found by its element.)
+    const notice = page.locator('noscript p');
+    await expect(notice).toBeVisible();
+    await expect(notice).toHaveText('Open Skies needs JavaScript. Turn it on in your browser and reload the page.');
+    // The "still starting" line is for scripts that never arrive; with scripting off it is not shown at all.
+    await expect(page.getByTestId('loading-slow')).toHaveCSS('display', 'none');
     await context.close();
   });
 });
