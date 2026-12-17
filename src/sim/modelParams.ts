@@ -1,3 +1,7 @@
+import type { AfterburningEngineParams, FighterParams } from './fighter/params';
+
+export type { AfterburningEngineParams, FighterParams } from './fighter/params';
+
 /**
  * Shape of the tuned flight-model coefficients stored in `AircraftSpec.model`.
  *
@@ -29,7 +33,10 @@ export interface AeroParams {
   lift0: number;
   /** Shift of the lift curve at constant angle of attack, one entry per flap detent. */
   flapLift0: number[];
-  /** 1-g stall speed per flap detent; sets the maximum lift coefficient of each configuration. */
+  /**
+   * 1-g stall speed per flap detent; sets the maximum lift coefficient of each configuration.
+   * Fighters: empty (their maximum lift is `fighter.aero.clMax0` plus the high-lift increments).
+   */
   stall: StallPoint[];
   /** Most negative lift coefficient (inverted stall), flaps up. */
   liftMin: number;
@@ -240,11 +247,18 @@ export interface FlightModelParams {
   /** Radii of gyration about the body axes, m (inertia = mass * k^2). */
   gyrationM: { x: number; y: number; z: number };
   aero: AeroParams;
-  engine: PistonEngineParams | TurbofanEngineParams;
+  engine: PistonEngineParams | TurbofanEngineParams | AfterburningEngineParams;
   systems: SystemsParams;
   gear: GearParams;
   structure: StructureParams;
   assisted: AssistedParams;
   /** Stall warning fires at this multiple of the current stall speed (in flight). */
   stallWarningFactor: number;
+  /**
+   * Fighters only: Mach-dependent aerodynamics, control laws, high lift, speedbrake and chute
+   * (src/sim/fighter/params.ts). For a fighter, `aero` holds the Mach 0 values, the flap tables
+   * (`flapLift0`, `flapDrag`, `pitchFlap`) have one entry per effective high-lift configuration
+   * (`fighter.highLift`), not per lever detent, and `aero.stall` is empty.
+   */
+  fighter?: FighterParams;
 }

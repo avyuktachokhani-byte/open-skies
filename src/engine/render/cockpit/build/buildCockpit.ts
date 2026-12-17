@@ -59,6 +59,11 @@ export interface BuiltCockpit {
   labelMaterial: MeshLambertMaterial | null;
   surfaces: BuiltSurface[];
   parts: BuiltPart[];
+  /**
+   * The helmet-mounted display quad, in CAMERA space (the cockpit system parents it to the
+   * camera); its surface is the last entry of `surfaces`.
+   */
+  hmd: Mesh | null;
   /** Triangles in the shell, parts and faces. */
   triangles: number;
   dispose(): void;
@@ -232,10 +237,14 @@ export function buildCockpit(layout: CockpitLayout, createCanvas: (w: number, h:
       throw new Error('2D canvas is unavailable');
     }
     const texture = canvasTexture(canvas);
-    const selfLit = spec.painter !== 'analog';
-    const material = selfLit
-      ? new MeshBasicMaterial({ map: texture, toneMapped: false })
-      : new MeshLambertMaterial({ map: texture, emissiveMap: texture, emissive: new Color(0xffe8c0), emissiveIntensity: 0 });
+    const selfLit = spec.painter !== 'analog' && spec.painter !== 'flanker';
+    const material =
+      spec.transparent === true
+        ? // HUD combiner: collimated light on clear glass, added to the world behind it.
+          new MeshBasicMaterial({ map: texture, toneMapped: false, transparent: true, depthWrite: false, side: DoubleSide })
+        : selfLit
+          ? new MeshBasicMaterial({ map: texture, toneMapped: false })
+          : new MeshLambertMaterial({ map: texture, emissiveMap: texture, emissive: new Color(0xffe8c0), emissiveIntensity: 0 });
     const data = { pos: [] as number[], uv: [] as number[], normal: [] as number[] };
     for (const face of spec.faces) {
       faceGeometry(face, spec.canvasWidth, spec.canvasHeight, data);
@@ -247,8 +256,59 @@ export function buildCockpit(layout: CockpitLayout, createCanvas: (w: number, h:
     textures.push(texture);
     const mesh = new Mesh(geometry, material);
     mesh.name = `surface-${spec.id}`;
+    if (spec.transparent === true) {
+      mesh.renderOrder = 2;
+    }
     root.add(mesh);
     surfaces.push({ spec, canvas, context, texture, material, selfLit, dueInS: 0, lastKey: '', paints: 0 });
+  }
+
+  // Helmet-mounted display: a quad 1 m ahead of the eyes in camera space, drawn over everything.
+  let hmd: Mesh | null = null;
+  if (layout.hmd !== undefined) {
+    const h = layout.hmd;
+    const width = 2 * Math.tan((h.widthDeg * Math.PI) / 360);
+    const height = 2 * Math.tan((h.heightDeg * Math.PI) / 360);
+    const spec: SurfaceSpec = {
+      id: 'hmd',
+      painter: h.painter,
+      canvasWidth: h.canvasWidth,
+      canvasHeight: h.canvasHeight,
+      hz: h.hz,
+      transparent: true,
+      faces: [
+        {
+          id: h.face,
+          roles: [],
+          rect: [0, 0, h.canvasWidth, h.canvasHeight],
+          facet: { centre: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], width, height },
+          u: 0,
+          v: 0,
+          width,
+          height,
+          shape: 'rect',
+        },
+      ],
+    };
+    const canvas = createCanvas(spec.canvasWidth, spec.canvasHeight);
+    const context = canvas.getContext('2d');
+    if (context === null) {
+      throw new Error('2D canvas is unavailable');
+    }
+    const texture = canvasTexture(canvas);
+    const material = new MeshBasicMaterial({ map: texture, toneMapped: false, transparent: true, depthTest: false, depthWrite: false });
+    const data = { pos: [] as number[], uv: [] as number[], normal: [] as number[] };
+    faceGeometry(spec.faces[0], spec.canvasWidth, spec.canvasHeight, data);
+    const geometry = texturedGeometry(data);
+    triangles += data.pos.length / 9;
+    geometries.push(geometry);
+    materials.push(material);
+    textures.push(texture);
+    hmd = new Mesh(geometry, material);
+    hmd.name = 'hmd';
+    hmd.renderOrder = 10;
+    hmd.frustumCulled = false;
+    surfaces.push({ spec, canvas, context, texture, material, selfLit: true, dueInS: 0, lastKey: '', paints: 0 });
   }
 
   // Moving parts.
@@ -309,9 +369,11 @@ export function buildCockpit(layout: CockpitLayout, createCanvas: (w: number, h:
     labelMaterial,
     surfaces,
     parts,
+    hmd,
     triangles,
     dispose() {
       root.removeFromParent();
+      hmd?.removeFromParent();
       for (const geometry of geometries) {
         geometry.dispose();
       }

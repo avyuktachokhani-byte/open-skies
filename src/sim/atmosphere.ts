@@ -112,16 +112,45 @@ export function casFromMach(mach: number, pressurePa: number): number {
   if (mach <= 0) return 0;
   const qc = pressurePa * impactPressureRatio(mach);
   const x = qc / ISA_SEA_LEVEL_PRESSURE_PA;
-  // Subsonic inversion; adequate up to the 661.5 kt where sea-level CAS itself reaches Mach 1.
+  // Above 661.5 kt the sea-level pitot itself is supersonic: invert Rayleigh's formula instead.
+  if (x > SONIC_IMPACT_RATIO) return ISA_SEA_LEVEL_SOUND_SPEED * supersonicPitotMach(x + 1);
+  // Subsonic inversion, exact up to the 661.5 kt where sea-level CAS reaches Mach 1.
   return ISA_SEA_LEVEL_SOUND_SPEED * Math.sqrt(5 * (Math.pow(x + 1, 2 / 7) - 1));
 }
 
-/** Mach number that produces the given calibrated airspeed (m/s) at a static pressure (subsonic). */
+/**
+ * Mach number that produces the given calibrated airspeed (m/s) at a static pressure: isentropic
+ * while both the sea-level reference and the flight condition are subsonic, Rayleigh's pitot
+ * formula (inverted by Newton's method) where either is supersonic.
+ */
 export function machFromCas(casMs: number, pressurePa: number): number {
   if (casMs <= 0) return 0;
   const r = casMs / ISA_SEA_LEVEL_SOUND_SPEED;
-  const qc = ISA_SEA_LEVEL_PRESSURE_PA * (Math.pow(1 + 0.2 * r * r, 3.5) - 1);
+  const qc = r <= 1 ? ISA_SEA_LEVEL_PRESSURE_PA * (Math.pow(1 + 0.2 * r * r, 3.5) - 1) : ISA_SEA_LEVEL_PRESSURE_PA * impactPressureRatio(r);
+  if (qc / pressurePa > SONIC_IMPACT_RATIO) return supersonicPitotMach(qc / pressurePa + 1);
   return Math.sqrt(5 * (Math.pow(qc / pressurePa + 1, 2 / 7) - 1));
+}
+
+/** Impact pressure over static pressure at exactly Mach 1: 1.2^3.5 - 1. */
+const SONIC_IMPACT_RATIO = Math.pow(1.2, 3.5) - 1;
+
+/**
+ * Supersonic Mach number whose Rayleigh pitot pressure ratio pt2/p equals `ratio` (> 1.2^3.5):
+ * Newton's method on 166.92158 M^7 / (7 M^2 - 1)^2.5, which rises monotonically for M >= 1.
+ */
+function supersonicPitotMach(ratio: number): number {
+  let m = Math.max(1, Math.sqrt(5 * (Math.pow(ratio, 2 / 7) - 1)));
+  for (let i = 0; i < 20; i++) {
+    const m2 = m * m;
+    const b = 7 * m2 - 1;
+    const f = (166.92158 * m2 * m2 * m2 * m) / Math.pow(b, 2.5) - ratio;
+    const df = (166.92158 * m2 * m2 * m2 * (14 * m2 - 7)) / Math.pow(b, 3.5);
+    const step = f / df;
+    m -= step;
+    if (m < 1) m = 1;
+    if (Math.abs(step) < 1e-12 * m) break;
+  }
+  return m;
 }
 
 const scratch: Atmosphere = { temperatureK: 0, pressurePa: 0, densityKgM3: 0, speedOfSoundMs: 0 };

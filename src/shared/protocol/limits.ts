@@ -4,7 +4,7 @@
  */
 
 /** Bumped on any wire-incompatible change; a client with another version is refused. */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 /** Seats per room. */
 export const MAX_PLAYERS = 16;
@@ -35,7 +35,11 @@ export const STATE_HZ = 15;
 /** Player state ranges (see PlayerState). */
 export const ALT_MIN_M = -500;
 export const ALT_MAX_M = 30_000;
-export const SPEED_MAX_MS = 400;
+/**
+ * Highest speed a player state may carry, m/s TAS (protocol 2; was 400 in protocol 1): the
+ * fastest fighter, Mach 2.35 at 11 km (about 694 m/s), plus a 150 m/s jet stream and margin.
+ */
+export const SPEED_MAX_MS = 900;
 /** Client simulation timestamps are milliseconds on any monotonic clock, below this bound. */
 export const SIM_TIME_MAX_MS = 1e13;
 

@@ -3,7 +3,9 @@
  * player flies (public/models/<id>.glb, the same models as the player's own aircraft) as a
  * Cesium `Model`, posed every frame from the interpolated network state. Landing gear, flaps and
  * propellers move with the transmitted gear position, flap position and thrust lever; the
- * protocol carries no control-surface or spoiler positions, so those stay at rest.
+ * protocol carries no control-surface or spoiler positions, so those stay at rest. A fighter's
+ * afterburner flame burns while its lever is beyond the type's MIL detent and its nozzle follows
+ * the lever (fighterPose.remoteEngineState).
  *
  * Frames are those of AircraftRenderer (see its header and aircraftPose.ts):
  *     modelMatrix = translate(position) * R(body -> ECEF) * diag(1, -1, -1).
@@ -30,7 +32,9 @@ import { ellipsoidNormal } from '@/lib/geo/frames';
 import type { Mat3 } from '@/lib/geo/wgs84';
 import { AIRCRAFT } from '@/sim/aircraft';
 import type { AircraftId, Quat, Vec3 } from '@/sim/types';
+import { applyFlame, bindFighter, type BoundFighter } from './AircraftRenderer';
 import { flapDegrees, modelMatrixColumns, propVisualStep } from './aircraftPose';
+import { flameState, NEUTRAL_COMMANDS, nozzlePetalDeg, remoteEngineState, surfaceAngleDeg } from './fighterPose';
 
 /** Most remote aircraft drawn at once (the nearest ones). */
 export const MAX_REMOTE_DRAWN = 15;
@@ -76,6 +80,7 @@ interface BoundParts {
   props: Part[];
   gear: (Part & { retractAngle: number })[];
   flaps: (Part & { hinge: ModelHinge })[];
+  fighter: BoundFighter | null;
 }
 
 interface RemoteModel {
@@ -108,6 +113,10 @@ export class RemoteAircraftRenderer {
   private readonly scratchMatrix = new Matrix4();
   private readonly scratchCartesian = new Cartesian3();
   private readonly scratchWindow = new Cartesian2();
+  private readonly scratchScale = new Cartesian3();
+  private readonly fighterCommands = { ...NEUTRAL_COMMANDS };
+  /** Seconds since this renderer started (drives the flame flicker). */
+  private clock = 0;
 
   constructor(private readonly scene: Scene) {}
 
@@ -136,6 +145,7 @@ export class RemoteAircraftRenderer {
     if (this.disposed) {
       return;
     }
+    this.clock += dtReal;
     const drawn = new Set<string>();
     for (const draw of draws.slice(0, MAX_REMOTE_DRAWN)) {
       drawn.add(draw.id);
@@ -307,6 +317,7 @@ export class RemoteAircraftRenderer {
           return base === null ? null : { ...base, hinge };
         }),
       ),
+      fighter: bindFighter(manifest, part, (name) => (model.getNode(name) as ModelNode | undefined) ?? null),
     };
   }
 
@@ -339,6 +350,28 @@ export class RemoteAircraftRenderer {
     for (const flap of parts.flaps) {
       this.rotate(flap, Math.min(Math.max(flapDeg, flap.hinge.minDeg), flap.hinge.maxDeg) * DEG);
     }
+    const fighter = parts.fighter;
+    if (fighter !== null) {
+      // Only the flaps are known; the other surfaces stay neutral.
+      this.fighterCommands.flapDeg = flapDeg;
+      for (const surface of fighter.surfaces) {
+        this.rotate(surface, surfaceAngleDeg(surface.surface, this.fighterCommands) * DEG);
+      }
+      const engine = remoteEngineState(draw.aircraft, draw.throttle);
+      const flame = flameState(engine.afterburner, engine.afterburnerFraction, this.clock);
+      for (const n of fighter.nozzles) {
+        const petal = nozzlePetalDeg(n.nozzle, engine.nozzle) * DEG;
+        for (const p of n.petals) {
+          this.rotate(p, petal);
+        }
+        applyFlame(n, flame, this.scratchMatrix, this.scratchScale);
+      }
+    }
+  }
+
+  /** True while a remote player's afterburner flame is drawn (tests). */
+  afterburnerShown(id: string): boolean {
+    return this.models.get(id)?.parts?.fighter?.nozzles.some((n) => n.flame?.show === true) ?? false;
   }
 
   private rotate(part: Part, angle: number): void {

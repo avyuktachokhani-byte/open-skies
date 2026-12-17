@@ -1,7 +1,9 @@
 /**
  * The sound of the flight, synthesised with Web Audio (no recorded samples): the engine(s) of
- * the current type, airflow noise rising with airspeed, tyre rumble on the ground, touchdown
- * squeal and thump, and the warnings (stall, terrain "pull up", gear).
+ * the current type (fighters: fan whine, jet roar and the afterburner's roar, crackle and
+ * lighting thump), airflow noise rising with airspeed, tyre rumble on the ground, touchdown
+ * squeal and thump, and the warnings (stall, terrain "pull up", gear; fighters also over-g and
+ * overspeed).
  *
  *   engine.audio.status   { supported, unlocked, state, audible, voices, alert, level, ... }
  *
@@ -15,6 +17,7 @@
  * -> gate -> limiter -> analyser (for the level readout) -> speakers.
  */
 import { settingsStore } from '@/state/settingsStore';
+import { AIRCRAFT } from '@/sim/aircraft';
 import type { AircraftId } from '@/sim/types';
 import type { EngineSubsystem } from '../Engine';
 import type { FlightTelemetry } from '../flight/FlightSystem';
@@ -27,6 +30,7 @@ import {
   engineVoiceParams,
   groupGain,
   isAudible,
+  isOverG,
   rollingNoiseParams,
   touchdownStrength,
   windNoiseParams,
@@ -35,7 +39,7 @@ import {
   type SoundInputs,
   type WarningId,
 } from './params';
-import { NoiseVoice, PistonVoice, TurbofanVoice, createNoiseBuffer, glide, playTouchdown } from './voices';
+import { AfterburningVoice, NoiseVoice, PistonVoice, TurbofanVoice, createNoiseBuffer, glide, playIgnition, playTouchdown } from './voices';
 
 /** What the sound engine reads from the flight. */
 export interface AudioFlightSource {
@@ -92,7 +96,7 @@ interface Graph {
   alerts: AlertPlayer;
   wind: NoiseVoice;
   rolling: NoiseVoice;
-  engine: { aircraft: AircraftId; voice: PistonVoice | TurbofanVoice } | null;
+  engine: { aircraft: AircraftId; voice: PistonVoice | TurbofanVoice | AfterburningVoice } | null;
 }
 
 export class AudioSystem implements EngineSubsystem {
@@ -113,6 +117,7 @@ export class AudioSystem implements EngineSubsystem {
   private sinceLevel = 0;
   private warning: WarningId | null = null;
   private wasOnGround = true;
+  private afterburnerLit = false;
   private sinkMs = 0;
   private readonly inputs: SoundInputs = {
     engineRpm: 0,
@@ -191,11 +196,21 @@ export class AudioSystem implements EngineSubsystem {
     inputs.onGround = telemetry.onGround;
     inputs.running = telemetry.crashed === null && !spawning;
     inputs.view = this.view();
+    inputs.afterburner = telemetry.afterburner;
+    inputs.afterburnerFraction = telemetry.afterburnerFraction;
 
     const engine = this.engineVoice(graph, telemetry.aircraftId);
     const params = engineVoiceParams(ENGINE_SOUND_PROFILES[telemetry.aircraftId], inputs);
     if (engine instanceof PistonVoice) {
-      engine.update(params !== null && params.kind !== 'turbofan' ? params : null);
+      engine.update(params !== null && (params.kind === 'piston' || params.kind === 'diesel') ? params : null);
+    } else if (engine instanceof AfterburningVoice) {
+      engine.update(params !== null && params.kind === 'afterburning-turbofan' ? params : null);
+      // The afterburner lighting: one low thump.
+      const lit = inputs.running && telemetry.afterburner === 'lit';
+      if (lit && !this.afterburnerLit && graph.context.state === 'running') {
+        playIgnition(graph.context, graph.buses.engine, graph.noise, inputs.view === 'cockpit' ? 0.35 : 0.8);
+      }
+      this.afterburnerLit = lit;
     } else {
       engine.update(params !== null && params.kind === 'turbofan' ? params : null);
     }
@@ -211,6 +226,7 @@ export class AudioSystem implements EngineSubsystem {
             stallWarning: telemetry.stallWarning,
             onGround: telemetry.onGround,
             crashed: telemetry.crashed !== null,
+            ...this.fighterLimits(telemetry),
           })
         : null;
     this.warning = warning;
@@ -310,18 +326,30 @@ export class AudioSystem implements EngineSubsystem {
   }
 
   /** The engine voice of the current type (rebuilt when the type changes). */
-  private engineVoice(graph: Graph, aircraft: AircraftId): PistonVoice | TurbofanVoice {
+  private engineVoice(graph: Graph, aircraft: AircraftId): PistonVoice | TurbofanVoice | AfterburningVoice {
     if (graph.engine !== null && graph.engine.aircraft === aircraft) {
       return graph.engine.voice;
     }
     graph.engine?.voice.dispose();
+    this.afterburnerLit = false;
     const profile = ENGINE_SOUND_PROFILES[aircraft];
     const voice =
       profile.kind === 'turbofan'
         ? new TurbofanVoice(graph.context, graph.buses.engine, graph.noise, profile)
-        : new PistonVoice(graph.context, graph.buses.engine, graph.noise, profile);
+        : profile.kind === 'afterburning-turbofan'
+          ? new AfterburningVoice(graph.context, graph.buses.engine, graph.noise, profile)
+          : new PistonVoice(graph.context, graph.buses.engine, graph.noise, profile);
     graph.engine = { aircraft, voice };
     return voice;
+  }
+
+  /** Over-g and overspeed, for the fighters only (the civil types keep their warnings as they are). */
+  private fighterLimits(telemetry: FlightTelemetry): { overG: boolean; overspeed: boolean } {
+    const fighter = AIRCRAFT[telemetry.aircraftId].published.fighter;
+    if (fighter === undefined) {
+      return { overG: false, overspeed: false };
+    }
+    return { overG: isOverG(telemetry.gLoad, fighter.gLimitPos, fighter.gLimitNeg), overspeed: telemetry.overspeed };
   }
 
   private touchdown(graph: Graph, telemetry: FlightTelemetry, spawning: boolean): void {

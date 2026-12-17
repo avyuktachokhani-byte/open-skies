@@ -5,6 +5,12 @@
  *
  * In aviation units the figures are shown in the units they are published in (kt, ft, nm);
  * metric and imperial convert them.
+ *
+ * Fighters: the rows keep their ids, with fighter wording. The speed row gives the published
+ * maximum Mach (no fighter publishes a cruise speed), the engine row the dry (MIL) and wet
+ * (full afterburner) thrust, and the g and angle-of-attack limits follow the dimensions. A field
+ * the sources do not publish (`published.fighter.notPublished`) is never shown as a published
+ * figure: it reads "not published", or carries "derived" / "estimate" after the number.
  */
 import {
   feetToMetres,
@@ -21,11 +27,11 @@ import {
   type UnitSystem,
 } from '@/lib/units';
 import { AIRCRAFT_DATA } from '@/sim/aircraft/data';
-import type { AircraftData, AircraftId, SourceRef } from '@/sim/types';
+import type { AircraftData, AircraftId, FighterPublished, FighterUnpublishedField, SourceRef } from '@/sim/types';
 
 export interface SpecRow {
   /** Stable key (also the test id suffix). */
-  id: 'engines' | 'mtow' | 'cruise' | 'stall' | 'ceiling' | 'climb' | 'wingspan' | 'length' | 'range' | 'seats';
+  id: 'engines' | 'mtow' | 'cruise' | 'stall' | 'ceiling' | 'climb' | 'wingspan' | 'length' | 'gLimit' | 'aoaLimit' | 'range' | 'seats';
   label: string;
   value: string;
 }
@@ -35,8 +41,10 @@ export interface AircraftInfo {
   name: string;
   manufacturer: string;
   short: string;
-  /** "Single-engine piston", "Wide-body airliner"... */
+  /** "Single-engine piston", "Wide-body airliner", "Twin-engine fighter"... */
   category: string;
+  /** Picker group. */
+  group: 'civil' | 'fighter';
   /** Picture of OUR 3D model (public/thumbs/aircraft/<id>.png, rendered by scripts/build-models/preview.ts). */
   thumbnail: string;
   /** The three figures shown on the compact card. */
@@ -51,7 +59,15 @@ const CATEGORY: Record<AircraftData['category'], string> = {
   'twin-piston': 'Twin-engine piston',
   'narrowbody-jet': 'Narrow-body airliner',
   'widebody-jet': 'Wide-body airliner',
+  fighter: 'Fighter',
 };
+
+function category(data: AircraftData): string {
+  if (data.category === 'fighter') {
+    return `${data.published.engine.count === 1 ? 'Single' : 'Twin'}-engine fighter`;
+  }
+  return CATEGORY[data.category];
+}
 
 /** kW to mechanical horsepower. */
 const KW_PER_HP = 0.745699872;
@@ -65,7 +81,55 @@ function engines(data: AircraftData): string {
   if (engine.kind === 'turbofan' && engine.thrustKn !== undefined) {
     return `${count}, ${formatNumber(engine.thrustKn, 1)} kN thrust each`;
   }
+  if (engine.kind === 'afterburning-turbofan' && engine.thrustKn !== undefined && engine.dryThrustKn !== undefined) {
+    return `${count}, ${formatNumber(engine.dryThrustKn, 1)} kN dry, ${formatNumber(engine.thrustKn, 1)} kN with afterburner each`;
+  }
   return count;
+}
+
+/** How a fighter's unpublished field is labelled, or null when the figure is published. */
+function noteOf(fighter: FighterPublished, field: FighterUnpublishedField): 'derived' | 'estimate' | 'design point' | 'not published' | null {
+  const note = fighter.notPublished.find((n) => n.field === field);
+  if (note === undefined) return null;
+  return note.kind === 'unpublished' ? 'not published' : note.kind === 'design-point' ? 'design point' : note.kind;
+}
+
+/** A fighter figure with its status: the value, "value (derived)", or "not published". */
+function fighterFigure(fighter: FighterPublished, field: FighterUnpublishedField, value: number, show: (v: number) => string): string {
+  const note = noteOf(fighter, field);
+  if (note === 'not published' || !Number.isFinite(value)) return 'not published';
+  return note === null ? show(value) : `${show(value)} (${note})`;
+}
+
+/** Marks a figure whose only source is C grade (see FighterPublished.unverified). */
+function unverified(fighter: FighterPublished, field: 'climbRateFpm' | 'maxSeaLevelKtas', text: string): string {
+  return fighter.unverified?.includes(field) === true ? `${text} (unverified)` : text;
+}
+
+function maxSpeed(fighter: FighterPublished, units: UnitSystem): string {
+  const at = fighter.maxMachAltFt === null ? '' : ` at ${formatAltitude(feetToMetres(fighter.maxMachAltFt), units)}`;
+  const sea =
+    fighter.maxSeaLevelKtas === undefined
+      ? ''
+      : `; ${unverified(fighter, 'maxSeaLevelKtas', `${formatSpeed(knotsToMs(fighter.maxSeaLevelKtas), units)} true airspeed at sea level`)}`;
+  return `Mach ${fighter.maxMach.toFixed(2)}${at}${sea}`;
+}
+
+function gLimit(fighter: FighterPublished, units: UnitSystem): string {
+  const neg = fighter.gLimitNeg === null ? '' : ` / ${formatNumber(fighter.gLimitNeg, 1).replace('-', '\u2212')} g`;
+  const base = `+${formatNumber(fighter.gLimitPos, 1)} g${neg}`;
+  if (fighter.gSchedule !== undefined) {
+    return `${base} up to ${formatMass(fighter.gSchedule.fullLimitUpToKg, units === 'imperial' ? 'imperial' : 'metric')}, +${formatNumber(fighter.gSchedule.limitAtMtowG, 1)} g at maximum take-off mass`;
+  }
+  return base;
+}
+
+function aoaLimit(fighter: FighterPublished): string {
+  if (fighter.aoaLimitDeg === null) {
+    return fighter.maxStickAoaDeg === undefined ? 'No limiter' : `No limiter (about ${formatNumber(fighter.maxStickAoaDeg)}° with full aft stick)`;
+  }
+  const range = fighter.aoaLimitRangeDeg === undefined ? '' : ` (sources give ${fighter.aoaLimitRangeDeg[0]}–${fighter.aoaLimitRangeDeg[1]}°)`;
+  return `${formatNumber(fighter.aoaLimitDeg)}°, flight-control limiter${range}`;
 }
 
 /** "8,500 ft" in aviation and imperial, metres in metric; flight levels for jets in aviation units. */
@@ -125,25 +189,50 @@ export function aircraftInfo(id: AircraftId, units: UnitSystem): AircraftInfo {
     },
     wingspan: { id: 'wingspan', label: 'Wingspan', value: length(published.wingSpanM, units) },
     length: { id: 'length', label: 'Length', value: length(published.lengthM, units) },
+    gLimit: null,
+    aoaLimit: null,
     range:
       published.rangeNm === undefined
         ? null
         : { id: 'range', label: 'Range', value: formatDistance(nauticalMilesToMetres(published.rangeNm), units) },
     seats: published.seats === undefined ? null : { id: 'seats', label: 'Seats', value: published.seats },
   };
+  const fighter = published.fighter;
+  if (fighter !== undefined) {
+    rows.cruise = { id: 'cruise', label: 'Maximum speed', value: maxSpeed(fighter, units) };
+    const stallClean = fighterFigure(fighter, 'stallCleanKt', published.stallCleanKt, speed);
+    const stallLanding = fighterFigure(fighter, 'stallLandingKt', published.stallLandingKt, speed);
+    rows.stall = { id: 'stall', label: 'Stall speed', value: `${stallClean} clean, ${stallLanding} landing configuration` };
+    rows.climb = {
+      id: 'climb',
+      label: 'Rate of climb',
+      value: fighterFigure(fighter, 'climbRateFpm', published.climbRateFpm, (v) =>
+        unverified(fighter, 'climbRateFpm', formatVerticalSpeed(fpmToMs(v), units).replace(/^\+/, '')),
+      ),
+    };
+    rows.gLimit = { id: 'gLimit', label: 'Load limit', value: gLimit(fighter, units) };
+    rows.aoaLimit = { id: 'aoaLimit', label: 'Angle-of-attack limit', value: aoaLimit(fighter) };
+  }
   const specs = Object.values(rows).filter((row): row is SpecRow => row !== null);
   const cruiseShort =
-    published.cruiseMach !== undefined ? `Mach ${published.cruiseMach.toFixed(2)}` : speed(published.cruiseKtas);
+    fighter !== undefined
+      ? `Mach ${fighter.maxMach.toFixed(2)}`
+      : published.cruiseMach !== undefined
+        ? `Mach ${published.cruiseMach.toFixed(2)}`
+        : speed(published.cruiseKtas);
+  const engineShort =
+    published.engine.kind === 'piston' ? 'piston' : published.engine.kind === 'turbofan' ? 'turbofan' : 'afterburning turbofan';
 
   return {
     id,
     name: data.name,
     manufacturer: data.manufacturer,
     short: data.short,
-    category: CATEGORY[data.category],
+    category: category(data),
+    group: data.category === 'fighter' ? 'fighter' : 'civil',
     thumbnail: `/thumbs/aircraft/${id}.png`,
     headline: [
-      { id: 'cruise', label: 'Cruise', value: cruiseShort },
+      { id: 'cruise', label: fighter !== undefined ? 'Top speed' : 'Cruise', value: cruiseShort },
       {
         id: 'wingspan',
         label: 'Span',
@@ -155,7 +244,7 @@ export function aircraftInfo(id: AircraftId, units: UnitSystem): AircraftInfo {
       {
         id: 'engines',
         label: 'Engines',
-        value: `${published.engine.count} × ${published.engine.kind === 'piston' ? 'piston' : 'turbofan'}`,
+        value: `${published.engine.count} × ${engineShort}`,
       },
     ],
     specs,

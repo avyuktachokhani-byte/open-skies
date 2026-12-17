@@ -1,14 +1,23 @@
 import Redis, { type RedisOptions } from 'ioredis';
+import { PROTOCOL_VERSION } from '@/shared/protocol';
 import type { RoomRecord } from './roomLogic';
 import { LOG_CAPACITY, type RoomStore, type RoomWrite } from './roomStore';
 
 /** Every key and channel of the application lives under this prefix. */
 export const REDIS_PREFIX = 'os:';
 
-const roomKey = (code: string) => `${REDIS_PREFIX}room:${code}`;
-const logKey = (code: string) => `${REDIS_PREFIX}log:${code}`;
-const channelName = (code: string) => `${REDIS_PREFIX}ch:${code}`;
-const PUBLIC_KEY = `${REDIS_PREFIX}public`;
+/**
+ * Rooms, their backlogs and channels and the public-room list live under the protocol version:
+ * during a rolling deploy an instance that speaks another version neither finds these rooms nor
+ * relays their messages to its clients, which could not decode them (protocol 1 had no fighter
+ * aircraft indices). Rate-limit counters stay shared between versions.
+ */
+export const ROOM_NAMESPACE = `${REDIS_PREFIX}p${PROTOCOL_VERSION}:`;
+
+const roomKey = (code: string) => `${ROOM_NAMESPACE}room:${code}`;
+const logKey = (code: string) => `${ROOM_NAMESPACE}log:${code}`;
+const channelName = (code: string) => `${ROOM_NAMESPACE}ch:${code}`;
+const PUBLIC_KEY = `${ROOM_NAMESPACE}public`;
 const counterKey = (key: string) => `${REDIS_PREFIX}rl:${key}`;
 
 /**

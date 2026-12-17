@@ -219,4 +219,37 @@ describe('TileCollision grid on the real fixture tile', () => {
     }
     expect(roofs).toBeGreaterThan(50);
   });
+
+  it('broadphase: never rules out a sphere that a segment inside it can hit, and does rule out empty ones', () => {
+    const next = random(13);
+    let empty = 0;
+    let occupied = 0;
+    for (let i = 0; i < 3000; i += 1) {
+      const cx = minX - 50 + next() * (cols * cellSize + 100);
+      const cy = minY - 50 + next() * (rows * cellSize + 100);
+      const cz = next() * 140;
+      const r = 1 + next() * 40;
+      const maybe = indexed.mayHitSphereLocal(cx, cy, cz, r);
+      if (maybe) occupied += 1;
+      else empty += 1;
+      // Chords of the sphere: from one random point inside it to another.
+      for (let k = 0; k < 6; k += 1) {
+        const point = () => {
+          const t = 2 * Math.PI * next();
+          const z = 2 * next() - 1;
+          const d = r * Math.cbrt(next());
+          const h = Math.sqrt(1 - z * z);
+          return [cx + d * h * Math.cos(t), cy + d * h * Math.sin(t), cz + d * z];
+        };
+        const [ax, ay, az] = point();
+        const [bx, by, bz] = point();
+        const length = Math.hypot(bx - ax, by - ay, bz - az);
+        if (length < 1e-6) continue;
+        const hit = plain.raycastLocal(ax, ay, az, (bx - ax) / length, (by - ay) / length, (bz - az) / length, length);
+        if (hit !== null) expect(maybe).toBe(true);
+      }
+    }
+    expect(empty).toBeGreaterThan(100);
+    expect(occupied).toBeGreaterThan(100);
+  });
 });

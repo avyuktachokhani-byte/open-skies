@@ -163,3 +163,17 @@ export function formatHeading(deg: number): string {
 export function formatMach(mach: number): string {
   return Number.isFinite(mach) ? `M ${mach.toFixed(2)}` : 'M --';
 }
+
+/** "4.5 G": normal load factor, one decimal (the same in every unit system). */
+export function formatLoadFactor(g: number): string {
+  if (!Number.isFinite(g)) return '-- G';
+  const text = g.toFixed(1);
+  return `${text === '-0.0' ? '0.0' : text} G`;
+}
+
+/** "α 12°": angle of attack, whole degrees (the same in every unit system). */
+export function formatAoa(deg: number): string {
+  if (!Number.isFinite(deg)) return 'α --°';
+  const rounded = Math.round(deg);
+  return `α ${rounded === 0 ? 0 : rounded}°`;
+}

@@ -18,6 +18,11 @@ export interface AircraftControlsLayout {
   flapDetents: number;
   gearRetractable: boolean;
   hasSpoilers: boolean;
+  /**
+   * Afterburning types: the lever position of the MIL detent (the afterburner lies above it).
+   * Absent or null: no detent.
+   */
+  throttleDetent?: number | null;
 }
 
 /** Lever positions a flight-model reset asks the input layer to adopt. */
@@ -47,6 +52,10 @@ export class ControlState {
   private directTrim = 0;
 
   private throttleLever = 0;
+  /** The present throttle stroke (design.md 3.5): its direction, and whether it stopped at MIL. */
+  private strokeDir: -1 | 0 | 1 = 0;
+  private strokeBlocked = false;
+  private adjustedThisStep = false;
   private flapLever = 0;
   private gearLever = true;
   private spoilerLever = 0;
@@ -154,12 +163,41 @@ export class ControlState {
 
   // --- levers -------------------------------------------------------------------------------
 
+  /** Puts the lever at a position (absolute, through the detent; touch slider, tests, spawns). */
   setThrottle(throttle: number): void {
     this.throttleLever = clamp(throttle, 0, 1);
+    this.strokeDir = 0;
+    this.strokeBlocked = false;
   }
 
+  /**
+   * Moves the lever by `delta` (keyboard and gamepad rates). With a MIL detent, a stroke (moves in
+   * one direction on consecutive steps) that reaches the detent stops there: going on into the
+   * afterburner, or back out of it, takes a new stroke. A step without a move ends the stroke.
+   */
   adjustThrottle(delta: number): void {
-    this.setThrottle(this.throttleLever + delta);
+    if (!(delta !== 0) || !Number.isFinite(delta)) return;
+    const dir = delta > 0 ? 1 : -1;
+    if (dir !== this.strokeDir) {
+      this.strokeDir = dir;
+      this.strokeBlocked = false;
+    }
+    this.adjustedThisStep = true;
+    const detent = this.layout.throttleDetent ?? null;
+    if (detent === null) {
+      this.throttleLever = clamp(this.throttleLever + delta, 0, 1);
+      return;
+    }
+    if (this.strokeBlocked) return;
+    const from = this.throttleLever;
+    const to = clamp(from + delta, 0, 1);
+    // Reaching the detent exactly also ends the stroke there (else the next step would pass it).
+    if ((dir > 0 && from < detent && to >= detent) || (dir < 0 && from > detent && to <= detent)) {
+      this.throttleLever = detent;
+      this.strokeBlocked = true;
+      return;
+    }
+    this.throttleLever = to;
   }
 
   setFlapIndex(index: number): void {
@@ -222,8 +260,13 @@ export class ControlState {
     this.directTrim = 0;
   }
 
-  /** Writes the demands for one physics step into `out`. */
+  /** Writes the demands for one physics step into `out` (once per step: it also ends a throttle stroke). */
   toInput(out: ControlInput): ControlInput {
+    if (!this.adjustedThisStep) {
+      this.strokeDir = 0;
+      this.strokeBlocked = false;
+    }
+    this.adjustedThisStep = false;
     out.pitch = this.pitch;
     out.roll = this.roll;
     out.yaw = this.yaw;

@@ -33,6 +33,12 @@ export interface DeviceSpec {
   node: string;
   from: number;
   to: number;
+  /**
+   * 'trailing' (default): the device runs from the hinge line to the trailing edge (flap,
+   * aileron, elevator, rudder). 'leading': it runs from the leading edge back to the hinge line
+   * (leading-edge flap); its hinge must be a constant chord fraction (no `hingeFrom`).
+   */
+  edge?: 'trailing' | 'leading';
   /** Hinge line as a chord fraction (at the `to` end when `hingeFrom` is given). */
   hinge: number;
   /**
@@ -41,9 +47,11 @@ export interface DeviceSpec {
    */
   hingeFrom?: number;
   /**
-   * -1 (default): the rotation axis points from the outboard end of the hinge to the inboard
-   * end, so a positive angle lowers the trailing edge of a left-hand surface. +1 reverses it
-   * (rudder: a positive angle swings the trailing edge to the right).
+   * -1 (default for trailing-edge devices): the rotation axis points from the outboard end of
+   * the hinge to the inboard end, so a positive angle lowers the trailing edge of a left-hand
+   * surface. +1 reverses it (rudder: a positive angle swings the trailing edge to the right).
+   * Leading-edge devices default to +1: the axis points outboard and a positive angle lowers
+   * the leading edge.
    */
   sense?: 1 | -1;
   /** Gap between the device and its cut-out, m (default 0.012). */
@@ -87,7 +95,8 @@ export interface BuiltDevice {
   /**
    * Unit rotation axis along the hinge line. A positive right-handed rotation about it lowers
    * the trailing edge of a trailing-edge device (`sense` -1), swings a rudder's trailing edge
-   * to the right (`sense` +1), or raises a spoiler panel.
+   * to the right (`sense` +1), lowers the leading edge of a leading-edge device, or raises a
+   * spoiler panel.
    */
   axis: V3;
 }
@@ -168,9 +177,15 @@ export function buildSurface(options: SurfaceOptions): BuiltSurface {
     return add(sec.le, add(scale(cAxis, c * sec.chord), scale(tAxis, y * sec.chord + lift)));
   };
 
-  const devices = options.devices ?? [];
+  const allDevices = options.devices ?? [];
+  /** Trailing-edge devices (every device of the civil types). */
+  const devices = allDevices.filter((d) => (d.edge ?? 'trailing') === 'trailing');
+  const leDevices = allDevices.filter((d) => d.edge === 'leading');
+  for (const d of leDevices) {
+    if (d.hingeFrom !== undefined) throw new Error(`${d.node}: a leading-edge device needs a constant hinge line`);
+  }
   const spoilers = options.spoilers ?? [];
-  const grid = uniqueSorted([...(options.chordGrid ?? DEFAULT_CHORD_GRID), ...devices.map((d) => d.hinge)]);
+  const grid = uniqueSorted([...(options.chordGrid ?? DEFAULT_CHORD_GRID), ...allDevices.map((d) => d.hinge)]);
   const n = grid.length - 1;
   /** Local hinge chord fraction of a device at spanwise position s. */
   const hingeAt = (d: DeviceSpec, s: number): number =>
@@ -182,7 +197,7 @@ export function buildSurface(options: SurfaceOptions): BuiltSurface {
    */
   const chordsAt = (s: number): number[] => {
     const anchors: [number, number][] = [[0, 0]];
-    for (const d of devices) {
+    for (const d of allDevices) {
       if (s < d.from - 1e-9 || s > d.to + 1e-9) continue;
       const local = hingeAt(d, s);
       const same = anchors.find((a) => Math.abs(a[0] - d.hinge) < 1e-9);
@@ -205,7 +220,7 @@ export function buildSurface(options: SurfaceOptions): BuiltSurface {
   const sMax = st[st.length - 1].s;
   const breaks = uniqueSorted([
     ...st.map((x) => x.s),
-    ...devices.flatMap((d) => [d.from, d.to]),
+    ...allDevices.flatMap((d) => [d.from, d.to]),
     ...spoilers.flatMap((d) => [d.from, d.to]),
   ]).filter((s) => s >= sMin - 1e-9 && s <= sMax + 1e-9);
 
@@ -225,6 +240,15 @@ export function buildSurface(options: SurfaceOptions): BuiltSurface {
   const hingeIndex = (i: number): number => {
     const d = deviceOf(i);
     return d ? indexOfChord(d.hinge) : n;
+  };
+  const leDeviceOf = (i: number): DeviceSpec | undefined => {
+    const mid = (breaks[i] + breaks[i + 1]) / 2;
+    return leDevices.find((d) => mid > d.from && mid < d.to);
+  };
+  /** First chord index of the fixed structure (0, or the hinge of a leading-edge device). */
+  const leIndex = (i: number): number => {
+    const d = leDeviceOf(i);
+    return d ? indexOfChord(d.hinge) : 0;
   };
 
   /** Section wall between chord indices k0..k1 at break b; faces -span when `towardRoot`. */
@@ -282,10 +306,55 @@ export function buildSurface(options: SurfaceOptions): BuiltSurface {
     });
   }
 
+  // Leading-edge devices: from the leading edge back to the hinge line, less the gap.
+  for (const d of leDevices) {
+    const gap = d.gap ?? 0.012;
+    const spans = [d.from + gap, ...breaks.filter((s) => s > d.from + gap + 1e-6 && s < d.to - gap - 1e-6), d.to - gap];
+    const secs = spans.map(sectionAt);
+    const chords = secs.map((sec, j) => {
+      const last = d.hinge - gap / sec.chord;
+      return [...chordsAt(spans[j]).filter((c) => c < last - 1e-3), last];
+    });
+    if (chords.some((c) => c.length !== chords[0].length)) throw new Error(`${d.node}: a grid line crosses the hinge gap`);
+    const up = secs.map((sec, j) => chords[j].map((c) => pointOn(sec, c, 1)));
+    const low = secs.map((sec, j) => chords[j].map((c) => pointOn(sec, c, -1)));
+    const m = chords[0].length - 1;
+    const body = new Soup();
+    const end = (j: number, towardRoot: boolean): void => {
+      for (let k = 0; k < m; k++) {
+        if (towardRoot) body.quad(up[j][k], up[j][k + 1], low[j][k + 1], low[j][k]);
+        else body.quad(up[j][k], low[j][k], low[j][k + 1], up[j][k + 1]);
+      }
+    };
+    for (let j = 0; j + 1 < spans.length; j++) {
+      for (let k = 0; k < m; k++) {
+        body.quad(up[j][k], up[j + 1][k], up[j + 1][k + 1], up[j][k + 1]);
+        body.quad(low[j][k + 1], low[j + 1][k + 1], low[j + 1][k], low[j][k]);
+      }
+      // Rear wall, facing aft.
+      body.quad(up[j][m], up[j + 1][m], low[j + 1][m], low[j][m]);
+    }
+    end(0, true);
+    end(spans.length - 1, false);
+    const hinge = (s: number): V3 => {
+      const sec = sectionAt(s);
+      return scale(add(pointOn(sec, d.hinge, 1), pointOn(sec, d.hinge, -1)), 0.5);
+    };
+    const h0 = hinge(d.from);
+    const h1 = hinge(d.to);
+    built.set(d.node, {
+      node: d.node,
+      parts: new Map([[d.material ?? options.material, body]]),
+      pivot: scale(add(h0, h1), 0.5),
+      axis: scale(normalize(sub(h1, h0)), d.sense ?? 1),
+    });
+  }
+
   for (let i = 0; i + 1 < breaks.length; i++) {
     const kh = hingeIndex(i);
+    const kl = leIndex(i);
     // Fixed skin: upper LE -> hinge, lower hinge -> LE.
-    for (let k = 0; k < kh; k++) {
+    for (let k = kl; k < kh; k++) {
       const m = push(fixed, skinMaterial(k));
       m.quad(upper[i][k], upper[i + 1][k], upper[i + 1][k + 1], upper[i][k + 1]);
       m.quad(lower[i][k + 1], lower[i + 1][k + 1], lower[i + 1][k], lower[i][k]);
@@ -294,16 +363,23 @@ export function buildSurface(options: SurfaceOptions): BuiltSurface {
       // Rear wall of the fixed structure, facing aft.
       push(fixed, options.material).quad(upper[i][kh], upper[i + 1][kh], lower[i + 1][kh], lower[i][kh]);
     }
+    if (kl > 0) {
+      // Front wall of the fixed structure behind a leading-edge device, facing forward.
+      push(fixed, options.material).quad(upper[i][kl], lower[i][kl], lower[i + 1][kl], upper[i + 1][kl]);
+    }
     // Side walls of the notch where neighbouring segments end at different chord positions.
     if (i + 2 < breaks.length) {
       const next = hingeIndex(i + 1);
       if (kh > next) wall(push(fixed, options.material), i + 1, next, kh, false);
       if (next > kh) wall(push(fixed, options.material), i + 1, kh, next, true);
+      const nextLe = leIndex(i + 1);
+      if (kl < nextLe) wall(push(fixed, options.material), i + 1, kl, nextLe, false);
+      if (nextLe < kl) wall(push(fixed, options.material), i + 1, nextLe, kl, true);
     }
   }
-  if (options.capRoot ?? true) wall(push(fixed, options.material), 0, 0, hingeIndex(0), true);
+  if (options.capRoot ?? true) wall(push(fixed, options.material), 0, leIndex(0), hingeIndex(0), true);
   if (options.capTip ?? true) {
-    wall(push(fixed, options.material), breaks.length - 1, 0, hingeIndex(breaks.length - 2), false);
+    wall(push(fixed, options.material), breaks.length - 1, leIndex(breaks.length - 2), hingeIndex(breaks.length - 2), false);
   }
 
   for (const sp of spoilers) {

@@ -14,11 +14,14 @@ import {
   rollingNoiseParams,
   touchdownStrength,
   windNoiseParams,
+  isOverG,
+  type AfterburningSoundProfile,
   type PistonSoundProfile,
   type SoundInputs,
   type TurbofanSoundProfile,
 } from '@/engine/audio/params';
-import { AIRCRAFT_IDS } from '@/sim/types';
+import { AIRCRAFT } from '@/sim/aircraft';
+import { AIRCRAFT_IDS, FIGHTER_IDS } from '@/sim/types';
 
 const base: SoundInputs = {
   engineRpm: 0,
@@ -72,7 +75,7 @@ describe('engineVoiceParams', () => {
   it('follows throttle: louder, brighter and higher pitched with power (piston)', () => {
     const idle = engineVoiceParams(ENGINE_SOUND_PROFILES.c172s, { ...base, engineRpm: 700, enginePower: 0.05 });
     const full = engineVoiceParams(ENGINE_SOUND_PROFILES.c172s, { ...base, engineRpm: 2_600, enginePower: 1 });
-    if (idle === null || full === null || idle.kind === 'turbofan' || full.kind === 'turbofan') {
+    if (idle?.kind !== 'piston' || full?.kind !== 'piston') {
       throw new Error('expected piston voices');
     }
     expect(full.firingHz).toBeGreaterThan(idle.firingHz * 3);
@@ -105,6 +108,64 @@ describe('engineVoiceParams', () => {
       throw new Error('expected turbofan voices');
     }
     expect(inside.fanGain).toBeLessThan(outside.fanGain);
+    expect(inside.roarGain).toBeLessThan(outside.roarGain);
+  });
+});
+
+describe('fighter engines', () => {
+  it('gives every fighter an afterburning-turbofan voice with its engine count', () => {
+    for (const id of FIGHTER_IDS) {
+      const profile = ENGINE_SOUND_PROFILES[id];
+      expect(profile.kind).toBe('afterburning-turbofan');
+      expect(profile.engines).toBe(AIRCRAFT[id].geometry.engines.length);
+    }
+  });
+
+  it('adds the afterburner roar and crackle only while it is lit, growing with the stage', () => {
+    const profile = ENGINE_SOUND_PROFILES.f16c as AfterburningSoundProfile;
+    const mil = { ...base, engineRpm: 100, enginePower: 1 };
+    const dry = engineVoiceParams(profile, { ...mil, afterburner: 'off' });
+    const lighting = engineVoiceParams(profile, { ...mil, afterburner: 'lighting', afterburnerFraction: 0.1 });
+    const minAb = engineVoiceParams(profile, { ...mil, afterburner: 'lit', afterburnerFraction: 0 });
+    const maxAb = engineVoiceParams(profile, { ...mil, afterburner: 'lit', afterburnerFraction: 1 });
+    if (
+      dry?.kind !== 'afterburning-turbofan' ||
+      lighting?.kind !== 'afterburning-turbofan' ||
+      minAb?.kind !== 'afterburning-turbofan' ||
+      maxAb?.kind !== 'afterburning-turbofan'
+    ) {
+      throw new Error('expected afterburning voices');
+    }
+    expect(dry.abGain).toBe(0);
+    expect(dry.crackleGain).toBe(0);
+    expect(lighting.abGain).toBe(0);
+    expect(minAb.abGain).toBeGreaterThan(0);
+    expect(maxAb.abGain).toBeGreaterThan(minAb.abGain);
+    expect(maxAb.abCutoffHz).toBeGreaterThan(minAb.abCutoffHz);
+    expect(maxAb.crackleGain).toBeGreaterThan(0);
+  });
+
+  it('raises fan pitch and dry roar from idle to MIL', () => {
+    const profile = ENGINE_SOUND_PROFILES.su27;
+    const idle = engineVoiceParams(profile, { ...base, engineRpm: 68, enginePower: 0.05 });
+    const mil = engineVoiceParams(profile, { ...base, engineRpm: 100, enginePower: 1 });
+    if (idle?.kind !== 'afterburning-turbofan' || mil?.kind !== 'afterburning-turbofan') {
+      throw new Error('expected afterburning voices');
+    }
+    expect(mil.fanHz).toBeGreaterThan(idle.fanHz);
+    expect(mil.roarGain).toBeGreaterThan(idle.roarGain * 3);
+    expect(mil.roarCutoffHz).toBeGreaterThan(idle.roarCutoffHz);
+  });
+
+  it('muffles the engine in the cockpit', () => {
+    const profile = ENGINE_SOUND_PROFILES.typhoon;
+    const input = { ...base, engineRpm: 100, enginePower: 1, afterburner: 'lit', afterburnerFraction: 1 } as const;
+    const outside = engineVoiceParams(profile, input);
+    const inside = engineVoiceParams(profile, { ...input, view: 'cockpit' });
+    if (outside?.kind !== 'afterburning-turbofan' || inside?.kind !== 'afterburning-turbofan') {
+      throw new Error('expected afterburning voices');
+    }
+    expect(inside.abGain).toBeLessThan(outside.abGain);
     expect(inside.roarGain).toBeLessThan(outside.roarGain);
   });
 });
@@ -184,6 +245,37 @@ describe('warnings', () => {
     expect(calloutFor('c172s', 'pull-up')).toBe('Pull up');
     expect(calloutFor('a320neo', 'gear')).toBe('Too low, gear');
     expect(calloutFor('da62', 'gear')).toBeNull();
+  });
+
+  it('warns of over-g and overspeed on the fighters, below stall and above gear', () => {
+    expect(activeWarning({ ...quiet, overG: true })).toBe('over-g');
+    expect(activeWarning({ ...quiet, overspeed: true })).toBe('overspeed');
+    expect(activeWarning({ ...quiet, overG: true, stallWarning: true })).toBe('stall');
+    expect(activeWarning({ ...quiet, overG: true, overspeed: true })).toBe('over-g');
+    expect(activeWarning({ ...quiet, overspeed: true, hazard: 'gear' })).toBe('overspeed');
+    expect(activeWarning({ ...quiet, overG: true, onGround: true })).toBeNull();
+  });
+
+  it('judges over-g against the published limits, outside the limiter tolerance of +-0.2 g', () => {
+    expect(isOverG(9, 9, -3)).toBe(false);
+    // A limiter-held pull overshoots by up to 0.2 g: no alarm.
+    expect(isOverG(9.2, 9, -3)).toBe(false);
+    expect(isOverG(7.7, 7.5, -3)).toBe(false);
+    expect(isOverG(-3.2, 9, -3)).toBe(false);
+    // A real pull-through beyond that does sound.
+    expect(isOverG(9.35, 9, -3)).toBe(true);
+    expect(isOverG(-3.35, 9, -3)).toBe(true);
+    expect(isOverG(-5, 7.5, null)).toBe(false);
+  });
+
+  it('gives the fighters their warbling low-speed tone and the limit alerts', () => {
+    for (const id of FIGHTER_IDS) {
+      expect(STALL_ALERT_STYLE[id]).toBe('warble');
+      expect(alertSoundFor(id, 'over-g')).toBe('over-g-beeper');
+      expect(alertSoundFor(id, 'overspeed')).toBe('overspeed-tone');
+      expect(calloutFor(id, 'over-g')).toBe('Over G, over G');
+      expect(calloutFor(id, 'stall')).toBeNull();
+    }
   });
 
   it('picks a sound for every alert of every type', () => {

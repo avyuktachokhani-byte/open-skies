@@ -1,0 +1,10 @@
+// Regenerates civil-digests.json. Copied into a checkout of the BASE commit (see ../digest.ts);
+// never run in the working tree (the .txt extension keeps vitest from collecting it there).
+import { writeFileSync } from 'node:fs';
+import { it } from 'vitest';
+import { civilDigests } from './digest';
+
+it('writes the civil digests of this checkout', () => {
+  const file = { node: process.version, base: 'c19000c', digests: civilDigests() };
+  writeFileSync('civil-digests.json', JSON.stringify(file, null, 1) + '\n');
+}, 600_000);

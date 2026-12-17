@@ -65,3 +65,54 @@ export const LANDMARK_PALETTE = {
   grass: { color: '#5f7f45', metallic: 0, roughness: 1 },
   water: { color: '#2f5d7c', metallic: 0.1, roughness: 0.2 },
 } satisfies Palette;
+
+/**
+ * Fighter paint and parts: air-superiority greys as the real types wear them (approximations of
+ * the published Federal Standard 595 / BS 381C paint colours named below), with no national,
+ * unit or manufacturer markings. Transparent canopy glass and the emissive, translucent
+ * afterburner flame are shown only by the fighters.
+ */
+export const FIGHTER_PALETTE = {
+  ...AIRCRAFT_PALETTE,
+  /** FS 36118 gunship grey (F-16 upper surfaces). */
+  greyDark: { color: '#55595d', metallic: 0, roughness: 0.62 },
+  /** FS 36270 medium grey (F-16 sides and lower surfaces, Typhoon overall). */
+  greyMedium: { color: '#7e858b', metallic: 0, roughness: 0.6 },
+  /** FS 36320 dark ghost grey (F/A-18E upper surfaces). */
+  ghostDark: { color: '#6c737a', metallic: 0, roughness: 0.6 },
+  /** FS 36375 light ghost grey (F/A-18E lower surfaces, F-16 radome). */
+  ghostLight: { color: '#9aa1a8', metallic: 0, roughness: 0.58 },
+  /** F-35 radar-absorbent coating, about FS 36170. */
+  stealthGrey: { color: '#5b6065', metallic: 0.1, roughness: 0.48 },
+  /** F-35 edge treatments and panel seals, a shade lighter. */
+  stealthEdge: { color: '#686d72', metallic: 0.12, roughness: 0.42 },
+  /** Flanker blue-greys (Su-27S scheme), light and medium. */
+  flankerLight: { color: '#a9b8c4', metallic: 0, roughness: 0.6 },
+  flankerMid: { color: '#7d93a6', metallic: 0, roughness: 0.6 },
+  flankerDark: { color: '#5f7488', metallic: 0, roughness: 0.6 },
+  /** Dielectric radome / panel grey-white. */
+  radome: { color: '#c4c7c9', metallic: 0, roughness: 0.55 },
+  /** Inside of the intake ducts (white / light grey on the real aircraft). */
+  ductWhite: { color: '#d6d8da', metallic: 0, roughness: 0.7 },
+  /** Engine face deep in the duct, and the dark nozzle liner. */
+  engineFace: { color: '#1b1c1f', metallic: 0.6, roughness: 0.55 },
+  /** Heat-stained titanium / Inconel nozzle flaps. */
+  nozzleMetal: { color: '#6b6560', metallic: 0.85, roughness: 0.42 },
+  /** Wheel-well and gear-door interiors. */
+  wellWhite: { color: '#e2e4e6', metallic: 0, roughness: 0.7 },
+  /** Ejection seat and cockpit tub seen through the canopy. */
+  seatDark: { color: '#25272a', metallic: 0, roughness: 0.85 },
+  /** Tinted canopy glass (smoke), see-through. */
+  canopy: { color: '#1f2a33', metallic: 0.3, roughness: 0.06, opacity: 0.42 },
+  /** F-16 gold-tinted (indium tin oxide coated) canopy. */
+  canopyGold: { color: '#5a4a22', metallic: 0.45, roughness: 0.06, opacity: 0.48 },
+  /**
+   * Afterburner as it looks in daylight: a yellow-white core leaving the nozzle, brighter shock
+   * diamonds in it and a translucent orange plume (the blue-violet tint of the core only shows at
+   * night, so it is left out).
+   */
+  abCore: { color: '#ffe2a8', metallic: 0, roughness: 1, emissive: '#ffd890', opacity: 0.75, doubleSided: true },
+  abDiamond: { color: '#fff6dc', metallic: 0, roughness: 1, emissive: '#fff3d0', opacity: 0.9 },
+  abPlume: { color: '#ff8a36', metallic: 0, roughness: 1, emissive: '#ff7a24', opacity: 0.5, doubleSided: true },
+  abGlow: { color: '#ffa848', metallic: 0, roughness: 1, emissive: '#ff9c38' },
+} satisfies Palette;

@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { AIRCRAFT, AIRCRAFT_IDS, isaAtmosphere, tasFromCas, type AircraftId } from '@/sim';
+import { AIRCRAFT, AIRCRAFT_IDS, CIVIL_AIRCRAFT_IDS, isaAtmosphere, tasFromCas, type AircraftId } from '@/sim';
 import { FPM, FT, KT, controls, fly, isJet, modelOf } from './helpers';
 import { CALM, GEOID, bestClimbTas, ceilingFt, flyClimb, flyJetMaxLevelMach, flyPistonCruise, flyStall } from './measure';
 
@@ -14,7 +14,7 @@ import { CALM, GEOID, bestClimbTas, ceilingFt, flyClimb, flyJetMaxLevelMach, fly
 // (1) Stall speeds
 // =================================================================================================
 
-describe.each(AIRCRAFT_IDS)('%s stall speeds (simulated power-off deceleration at 1 kt/s, realistic mode)', (id) => {
+describe.each(CIVIL_AIRCRAFT_IDS)('%s stall speeds (simulated power-off deceleration at 1 kt/s, realistic mode)', (id) => {
   const pub = AIRCRAFT[id].published;
 
   it.each([
@@ -43,7 +43,7 @@ describe.each(AIRCRAFT_IDS)('%s stall speeds (simulated power-off deceleration a
 // (2) Cruise speed
 // =================================================================================================
 
-describe.each(AIRCRAFT_IDS.filter((id) => !isJet(id)))('%s cruise speed (simulated)', (id) => {
+describe.each(CIVIL_AIRCRAFT_IDS.filter((id) => !isJet(id)))('%s cruise speed (simulated)', (id) => {
   const pub = AIRCRAFT[id].published;
 
   /**
@@ -114,7 +114,7 @@ describe.each(AIRCRAFT_IDS.filter(isJet))('%s cruise speed (simulated)', (id) =>
 // (3) Rate of climb and (4) service ceiling
 // =================================================================================================
 
-describe.each(AIRCRAFT_IDS.filter((id) => !isJet(id)))('%s climb (simulated)', (id) => {
+describe.each(CIVIL_AIRCRAFT_IDS.filter((id) => !isJet(id)))('%s climb (simulated)', (id) => {
   const pub = AIRCRAFT[id].published;
 
   it('climbs at MTOW from sea level at its best-rate speed within 15 % of the published rate', () => {
@@ -207,7 +207,7 @@ describe.each(AIRCRAFT_IDS.filter(isJet))('%s climb and ceiling (simulated)', (i
 // (5) Overspeed flag
 // =================================================================================================
 
-describe.each(AIRCRAFT_IDS)('%s overspeed warning', (id) => {
+describe.each(CIVIL_AIRCRAFT_IDS)('%s overspeed warning', (id) => {
   const pub = AIRCRAFT[id].published;
 
   it('is off just below Vne / Vmo and on just above it', () => {

@@ -17,14 +17,20 @@
  * Collision (60 Hz, i.e. every second step)
  * -----------------------------------------
  *  1. Terrain: every hull point is compared with the terrain height at its own position
- *     (the plane is only exact under the centre of gravity; a wingtip can meet a slope first).
+ *     (the plane is only exact under the centre of gravity; a wingtip can meet a slope first),
+ *     and, above 120 m/s, at points every 2 m along its path since the last check, so a ridge
+ *     cannot slip between two checks (sweep.ts).
  *  2. Solids (buildings, landmark shapes, fixture boxes): rays against the pluggable collision
  *     sources, never the terrain:
  *       - one ray per hull point along its own velocity, from where the point was at the last
  *         check to where it is now, so nothing is tunnelled through however fast the aircraft;
- *       - rays along the airframe "bones" (wing, fuselage, fin, tailplane), so a pole or a
- *         wall edge that passes between two hull points is still hit.
- *     Rays only hit what they cross: flying under a deck or through an arch is legal.
+ *       - the same along the paths of points every 2 m along the airframe "bones" (wing,
+ *         fuselage, fin, tailplane), which are also tested against the terrain in flight above
+ *         120 m/s;
+ *       - rays along the bones themselves, so a pole or a wall edge that passes between two
+ *         hull points is still hit.
+ *     Rays only hit what they cross: flying under a deck or through an arch is legal. Where no
+ *     solid comes near the airframe (GroundProbe.solidsNear) no ray is cast.
  *  3. A look-ahead ray along the velocity vector (10 Hz, against everything including terrain)
  *     feeds the ground-proximity warnings in the telemetry.
  * A hit calls `flightModel.crash(reason)`; the wreck stays put, the crash overlay shows for
@@ -40,7 +46,7 @@
  * point never became known the aircraft is released in the air at an estimated height and
  * `SpawnResult.estimated` / the store say so.
  */
-import { eulerFromBodyToEcefQuat, quatRotate, type EulerAngles } from '@/lib/geo/attitude';
+import { eulerFromBodyToEcefQuat, type EulerAngles } from '@/lib/geo/attitude';
 import { ecefToGeodetic, type Geodetic } from '@/lib/geo/ecef';
 import { ecefVectorToNed } from '@/lib/geo/frames';
 import { geodesicDirect } from '@/lib/geo/geodesic';
@@ -50,6 +56,7 @@ import {
   cleanStallCasMs,
   createFlightModel,
   cruiseSafeSpeedMs,
+  throttleDetent,
   type AircraftId,
   type AircraftSpec,
   type ControlInput,
@@ -67,6 +74,7 @@ import { createControlInput, type ControlState } from '../input/controls';
 import type { GroundProbe } from '../world/ground';
 import type { WorldFocus } from '../world/layers';
 import { LOOK_AHEAD_S, assessHazard, type Hazard } from './hazards';
+import { CollisionSweeper } from './sweep';
 import {
   GROUND_SPAWN_AREA,
   airSpawnArea,
@@ -146,9 +154,6 @@ const COLLISION_INTERVAL = 2;
 const LOOK_AHEAD_INTERVAL = 12;
 /** Surfaces up to this far above the centre of gravity still count as "under" the aircraft. */
 const GROUND_HEADROOM_M = 0.5;
-/** A hull point this far under the terrain is a crash: in flight / with the wheels on the ground. */
-const TERRAIN_TOLERANCE_AIR_M = 0.25;
-const TERRAIN_TOLERANCE_GROUND_M = 1;
 /** An airborne aircraft swap keeps at least this much height above the surface. */
 const SWAP_MIN_AGL_M = 150;
 const MAX_LOOK_AHEAD_M = 6_000;
@@ -161,13 +166,6 @@ interface PendingSpawn {
   loaded: boolean;
   resolve: (result: SpawnResult) => void;
   lastSurveyMs: number;
-}
-
-interface Bone {
-  /** Indices into the hull-point list; `to` -1 means the fixed body point `centre`. */
-  from: number;
-  to: number;
-  centre: Vec3;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -184,32 +182,6 @@ function normaliseSpawn(request: SpawnRequest): Required<SpawnRequest> {
     mode: request.mode === 'ground' ? 'ground' : 'air',
     aglM: clamp(agl !== undefined && Number.isFinite(agl) ? agl : DEFAULT_SPAWN_AGL_M, MIN_SPAWN_AGL_M, MAX_SPAWN_AGL_M),
   };
-}
-
-/** Pairs of hull points whose connecting lines trace the airframe (see the file header). */
-function buildBones(spec: AircraftSpec): Bone[] {
-  const hull = spec.geometry.hull;
-  const index = (id: string) => hull.findIndex((point) => point.id === id);
-  const bones: Bone[] = [];
-  const line = (a: string, b: string) => {
-    const from = index(a);
-    const to = index(b);
-    if (from >= 0 && to >= 0) {
-      bones.push({ from, to, centre: [0, 0, 0] });
-    }
-  };
-  line('nose', 'tail');
-  line('belly', 'finTip');
-  for (let i = 0; i < hull.length; i += 1) {
-    const { id, pos } = hull[i];
-    if (id.startsWith('wingtip')) {
-      // Wings are swept: follow each wing from its tip to the root instead of tip to tip.
-      bones.push({ from: i, to: -1, centre: [0, 0, pos[2]] });
-    } else if (id.endsWith('L')) {
-      line(id, `${id.slice(0, -1)}R`);
-    }
-  }
-  return bones;
 }
 
 /** Half the size of the gear footprint: the scale the ground plane is fitted over. */
@@ -258,10 +230,7 @@ export class FlightSystem implements EngineSubsystem {
   private lastSurfaceHeightM: number | null = null;
   private planeRadiusM: number;
 
-  private hullWorld: Float64Array;
-  private hullPrevious: Float64Array;
-  private hullTracked = false;
-  private bones: Bone[];
+  private sweeper: CollisionSweeper;
 
   private crashTimerS = 0;
   private crashHeadingDeg = 0;
@@ -274,9 +243,6 @@ export class FlightSystem implements EngineSubsystem {
   private readonly geodetic: Geodetic = { lat: 0, lon: 0, height: 0 };
   private readonly pointGeodetic: Geodetic = { lat: 0, lon: 0, height: 0 };
   private readonly euler: EulerAngles = { heading: 0, pitch: 0, roll: 0 };
-  private readonly scratchA: Vec3 = [0, 0, 0];
-  private readonly scratchB: Vec3 = [0, 0, 0];
-  private readonly scratchDir: Vec3 = [0, 0, 0];
 
   /**
    * @param ground the world's ground and collision façade.
@@ -293,9 +259,7 @@ export class FlightSystem implements EngineSubsystem {
     this.model = createFlightModel(aircraftId);
     this.handling = handlingMode;
     this.planeRadiusM = groundPlaneRadius(this.model.spec);
-    this.bones = buildBones(this.model.spec);
-    this.hullWorld = new Float64Array(this.model.spec.geometry.hull.length * 3);
-    this.hullPrevious = new Float64Array(this.hullWorld.length);
+    this.sweeper = new CollisionSweeper(this.model.spec.geometry.hull);
     this.configureControls();
     this.telemetry = createTelemetry(this.model, this.env, aircraftId);
     this.capturePose();
@@ -489,9 +453,7 @@ export class FlightSystem implements EngineSubsystem {
 
     this.model = createFlightModel(id);
     this.planeRadiusM = groundPlaneRadius(this.model.spec);
-    this.bones = buildBones(this.model.spec);
-    this.hullWorld = new Float64Array(this.model.spec.geometry.hull.length * 3);
-    this.hullPrevious = new Float64Array(this.hullWorld.length);
+    this.sweeper = new CollisionSweeper(this.model.spec.geometry.hull);
     this.configureControls();
     this.telemetry.aircraftId = id;
     flightStore.setState({ aircraftId: id });
@@ -658,85 +620,8 @@ export class FlightSystem implements EngineSubsystem {
 
   private checkCollisions(): void {
     const state = this.model.state;
-    const hull = this.model.spec.geometry.hull;
-    const world = this.hullWorld;
-    const previous = this.hullPrevious;
-    const point = this.scratchA;
-    const tolerance = state.onGround ? TERRAIN_TOLERANCE_GROUND_M : TERRAIN_TOLERANCE_AIR_M;
-
-    for (let i = 0; i < hull.length; i += 1) {
-      quatRotate(state.quat, hull[i].pos, point);
-      const x = state.pos[0] + point[0];
-      const y = state.pos[1] + point[1];
-      const z = state.pos[2] + point[2];
-      world[i * 3] = x;
-      world[i * 3 + 1] = y;
-      world[i * 3 + 2] = z;
-
-      // 1. Terrain under this point (terrain only: the limit excludes every other surface).
-      ecefToGeodetic(x, y, z, this.pointGeodetic);
-      const terrain = this.ground.sampleHeight(
-        this.pointGeodetic.lat,
-        this.pointGeodetic.lon,
-        Number.NEGATIVE_INFINITY,
-      );
-      if (terrain !== undefined && this.pointGeodetic.height < terrain - tolerance) {
-        this.model.crash('terrain');
-        return;
-      }
-
-      // 2. Solids crossed since the last check.
-      if (this.hullTracked) {
-        const origin = this.scratchB;
-        origin[0] = previous[i * 3];
-        origin[1] = previous[i * 3 + 1];
-        origin[2] = previous[i * 3 + 2];
-        if (this.segmentHitsSolid(origin, x, y, z)) {
-          this.model.crash('obstacle');
-          return;
-        }
-      }
-    }
-    previous.set(world);
-    this.hullTracked = true;
-
-    // 3. Solids crossing the airframe between the hull points.
-    for (const bone of this.bones) {
-      const origin = this.scratchB;
-      origin[0] = world[bone.from * 3];
-      origin[1] = world[bone.from * 3 + 1];
-      origin[2] = world[bone.from * 3 + 2];
-      let x: number;
-      let y: number;
-      let z: number;
-      if (bone.to >= 0) {
-        x = world[bone.to * 3];
-        y = world[bone.to * 3 + 1];
-        z = world[bone.to * 3 + 2];
-      } else {
-        quatRotate(state.quat, bone.centre, point);
-        x = state.pos[0] + point[0];
-        y = state.pos[1] + point[1];
-        z = state.pos[2] + point[2];
-      }
-      if (this.segmentHitsSolid(origin, x, y, z)) {
-        this.model.crash('obstacle');
-        return;
-      }
-    }
-  }
-
-  /** True when the segment from `origin` to (x, y, z) crosses a building, landmark or fixture solid. */
-  private segmentHitsSolid(origin: Vec3, x: number, y: number, z: number): boolean {
-    const direction = this.scratchDir;
-    direction[0] = x - origin[0];
-    direction[1] = y - origin[1];
-    direction[2] = z - origin[2];
-    const length = Math.hypot(direction[0], direction[1], direction[2]);
-    if (!(length > 1e-4)) {
-      return false;
-    }
-    return this.ground.raycast(origin, direction, length, false) !== null;
+    const hit = this.sweeper.check(this.ground, state.pos, state.quat, state.onGround);
+    if (hit !== null) this.model.crash(hit);
   }
 
   /** Casts along the velocity vector and remembers what is in the way (for the warnings). */
@@ -884,7 +769,7 @@ export class FlightSystem implements EngineSubsystem {
 
   private afterPlacement(): void {
     this.holding = false;
-    this.hullTracked = false;
+    this.sweeper.reset();
     this.stepsSinceGround = 0;
     this.crashTimerS = 0;
     this.aheadDistanceM = null;
@@ -921,6 +806,7 @@ export class FlightSystem implements EngineSubsystem {
       flapDetents: spec.flaps.length,
       gearRetractable: spec.geometry.gearRetractable,
       hasSpoilers: spec.hasSpoilers,
+      throttleDetent: throttleDetent(spec),
     });
   }
 
@@ -943,8 +829,13 @@ export class FlightSystem implements EngineSubsystem {
   }
 }
 
-/** Speed up to which the keyboard gives full deflection with realistic handling: 1.5 x the clean stall speed. */
+/**
+ * Speed up to which the keyboard gives full deflection with realistic handling: 1.5 x the clean
+ * stall speed. Afterburning (fly-by-wire) types: no limit (Infinity), as their control laws, not
+ * the key smoothing, hold the load factor.
+ */
 export function keyboardReferenceSpeedMs(spec: AircraftSpec): number {
+  if (throttleDetent(spec) !== null) return Number.POSITIVE_INFINITY;
   return 1.5 * cleanStallCasMs(spec);
 }
 

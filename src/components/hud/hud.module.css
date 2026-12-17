@@ -150,6 +150,16 @@
   transform-origin: left center;
 }
 
+/* Afterburning types: the afterburner range above the MIL detent (its left edge is the tick). */
+.throttleAb {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  border-left: 2px solid rgba(255, 176, 32, 0.95);
+  background: rgba(255, 176, 32, 0.45);
+}
+
 /* --- Tones --- */
 
 .toneNormal {
@@ -478,6 +488,12 @@
 
   .systemValue {
     font-size: 13px;
+  }
+
+  /* The fighters' airspeed card has two more rows (G and alpha): what sits under the cards
+   * (place name, warnings, pause pill) moves down with it. */
+  .hud[data-speed-card='tall'] {
+    --hud-row3: max(calc(var(--hud-row2) + 144px), calc(var(--more-menu-bottom, 0px) + 10px));
   }
 
   .placeSlot {

@@ -2,7 +2,9 @@
  * Draws the player's aircraft: the generated exterior GLB of the current type as a Cesium
  * `Model` primitive, posed every frame from the interpolated simulation state, with its moving
  * parts (propellers, landing gear, flaps, ailerons, elevators, rudder, spoilers) driven from
- * the live `SimState`.
+ * the live `SimState`. Fighters move every surface by mixed commands, open their nozzle petals
+ * with `Telemetry.nozzle` and show the afterburner flame while `Telemetry.afterburner` is lit
+ * (fighterPose.ts).
  *
  * Frames
  * ------
@@ -24,7 +26,14 @@ import {
   type ModelNode,
   type Scene,
 } from 'cesium';
-import { AIRCRAFT_MODELS, type AircraftModelManifest, type ModelHinge, type ModelVec3 } from '@/data/modelManifest';
+import {
+  AIRCRAFT_MODELS,
+  type AircraftModelManifest,
+  type ModelHinge,
+  type ModelNozzle,
+  type ModelSurface,
+  type ModelVec3,
+} from '@/data/modelManifest';
 import { quatToMatrix } from '@/lib/geo/attitude';
 import type { Mat3 } from '@/lib/geo/wgs84';
 import type { AircraftId, Quat, Vec3 } from '@/sim/types';
@@ -32,6 +41,7 @@ import { flightStore } from '@/state/flightStore';
 import type { EngineSubsystem } from '../Engine';
 import type { FlightSystem } from '../flight/FlightSystem';
 import { flapDegrees, modelMatrixColumns, propVisualStep } from './aircraftPose';
+import { canopyOpening, flameState, nozzlePetalDeg, surfaceAngleDeg, type FlameState, type SurfaceCommands } from './fighterPose';
 
 const DEG = Math.PI / 180;
 /** A part is re-posed only when its angle moved by more than this (radians). */
@@ -42,6 +52,23 @@ interface AnimatedPart {
   axis: Cartesian3;
   /** Angle last applied, radians. */
   applied: number;
+}
+
+/** A nozzle: its petals and the afterburner flame node (scaled, shown only while lit). */
+export interface BoundNozzle {
+  nozzle: ModelNozzle;
+  petals: AnimatedPart[];
+  flame: ModelNode | null;
+  /** Flame scale last applied (length, radius); NaN forces the first write. */
+  flameLength: number;
+  flameRadius: number;
+}
+
+/** The fighter parts of a loaded model. */
+export interface BoundFighter {
+  surfaces: (AnimatedPart & { surface: ModelSurface })[];
+  nozzles: BoundNozzle[];
+  canopy: (AnimatedPart & { hinge: ModelHinge }) | null;
 }
 
 interface LoadedAircraft {
@@ -56,6 +83,57 @@ interface LoadedAircraft {
   elevators: (AnimatedPart & { hinge: ModelHinge })[];
   rudder: (AnimatedPart & { hinge: ModelHinge }) | null;
   spoilers: (AnimatedPart & { hinge: ModelHinge })[];
+  fighter: BoundFighter | null;
+}
+
+/** Binds the fighter block of a manifest; the flame starts hidden. Exported for the remote renderer. */
+export function bindFighter(
+  manifest: AircraftModelManifest,
+  part: (name: string, axis: ModelVec3) => AnimatedPart | null,
+  node: (name: string) => ModelNode | null,
+): BoundFighter | null {
+  const fighter = manifest.fighter;
+  if (fighter === undefined) {
+    return null;
+  }
+  const surfaces: (AnimatedPart & { surface: ModelSurface })[] = [];
+  for (const surface of fighter.surfaces) {
+    const base = part(surface.node, surface.axis);
+    if (base !== null) surfaces.push({ ...base, surface });
+  }
+  const nozzles = fighter.nozzles.map((nozzle): BoundNozzle => {
+    const flame = node(nozzle.flame.node);
+    if (flame !== null) flame.show = false;
+    return {
+      nozzle,
+      petals: nozzle.petals.map((petal) => part(petal.node, petal.axis)).filter((p): p is AnimatedPart => p !== null),
+      flame,
+      flameLength: Number.NaN,
+      flameRadius: Number.NaN,
+    };
+  });
+  const canopyBase = part(fighter.canopy.node, fighter.canopy.axis);
+  return { surfaces, nozzles, canopy: canopyBase === null ? null : { ...canopyBase, hinge: fighter.canopy } };
+}
+
+/** Writes a flame state into a nozzle's flame node (only when it changed). */
+export function applyFlame(nozzle: BoundNozzle, flame: FlameState, scratch: Matrix4, scale: Cartesian3): void {
+  const node = nozzle.flame;
+  if (node === null) {
+    return;
+  }
+  if (node.show !== flame.show) {
+    node.show = flame.show;
+  }
+  if (!flame.show || (Math.abs(flame.length - nozzle.flameLength) < 1e-3 && Math.abs(flame.radius - nozzle.flameRadius) < 1e-3)) {
+    return;
+  }
+  nozzle.flameLength = flame.length;
+  nozzle.flameRadius = flame.radius;
+  scale.x = flame.radius;
+  scale.y = flame.radius;
+  scale.z = flame.length;
+  node.matrix = Matrix4.multiplyByScale(node.originalMatrix, scale, scratch);
 }
 
 function toCartesian(vector: ModelVec3): Cartesian3 {
@@ -84,6 +162,8 @@ export class AircraftRenderer implements EngineSubsystem {
   private readonly scratchQuaternion = new Quaternion();
   private readonly scratchRotation = new Matrix3();
   private readonly scratchMatrix = new Matrix4();
+  private readonly scratchScale = new Cartesian3();
+  private readonly commands: SurfaceCommands = { pitch: 0, roll: 0, yaw: 0, flapDeg: 0, speedbrake: 0, lefDeg: 0 };
 
   constructor(
     private readonly scene: Scene,
@@ -210,6 +290,14 @@ export class AircraftRenderer implements EngineSubsystem {
       }
       return { node, axis: toCartesian(axis), applied: 0 };
     };
+    const plainNode = (name: string): ModelNode | null => {
+      const node = model.getNode(name) as ModelNode | undefined;
+      if (node === undefined) {
+        missing.push(name);
+        return null;
+      }
+      return node;
+    };
     const hinged = (hinge: ModelHinge) => {
       const base = part(hinge.node, hinge.axis);
       return base === null ? null : { ...base, hinge };
@@ -235,8 +323,10 @@ export class AircraftRenderer implements EngineSubsystem {
         }),
       ),
       elevators: present(manifest.elevators.map(hinged)),
-      rudder: hinged(manifest.rudder),
+      // A fighter's `rudder` repeats one of its mixed surfaces, which the fighter block drives.
+      rudder: manifest.fighter === undefined ? hinged(manifest.rudder) : null,
       spoilers: present(manifest.spoilers.map(hinged)),
+      fighter: bindFighter(manifest, part, plainNode),
     };
     if (missing.length > 0) {
       console.warn(`Aircraft model ${manifest.url} has no node named: ${missing.join(', ')}. Those parts will not move.`);
@@ -253,7 +343,7 @@ export class AircraftRenderer implements EngineSubsystem {
       return;
     }
 
-    // Propellers.
+    // Propellers (a fighter has none: its engine shows in the nozzle and the flame).
     if (aircraft.props.length > 0) {
       const rpm = state.crashed === null ? this.flight.telemetry.engineRpm : 0;
       this.propMaxRpm = Math.max(this.propMaxRpm, rpm);
@@ -295,6 +385,44 @@ export class AircraftRenderer implements EngineSubsystem {
     for (const spoiler of aircraft.spoilers) {
       this.rotate(spoiler, state.spoilerPos * spoiler.hinge.maxDeg * DEG);
     }
+
+    if (aircraft.fighter !== null) {
+      this.animateFighter(aircraft.fighter, flapDeg);
+    }
+  }
+
+  private animateFighter(fighter: BoundFighter, flapDeg: number): void {
+    const state = this.flight.state;
+    const telemetry = this.flight.telemetry;
+    const c = this.commands;
+    c.pitch = state.elevator;
+    c.roll = state.aileron;
+    c.yaw = state.rudder;
+    c.flapDeg = flapDeg;
+    c.speedbrake = state.spoilerPos;
+    // Leading-edge flaps follow the flight-control computer's schedule; at rest when it reports none.
+    c.lefDeg = telemetry.lefDeg ?? 0;
+    for (const s of fighter.surfaces) {
+      this.rotate(s, surfaceAngleDeg(s.surface, c) * DEG);
+    }
+    const running = state.crashed === null;
+    const flame = flameState(running ? telemetry.afterburner : 'off', telemetry.afterburnerFraction, state.time);
+    for (const n of fighter.nozzles) {
+      const petal = nozzlePetalDeg(n.nozzle, telemetry.nozzle) * DEG;
+      for (const p of n.petals) {
+        this.rotate(p, petal);
+      }
+      applyFlame(n, flame, this.scratchMatrix, this.scratchScale);
+    }
+    if (fighter.canopy !== null) {
+      const open = canopyOpening(state.onGround, telemetry.groundSpeedMs, running ? telemetry.engineRpm : 0);
+      this.rotate(fighter.canopy, open * fighter.canopy.hinge.maxDeg * DEG);
+    }
+  }
+
+  /** True while the afterburner flame of the player's aircraft is drawn (tests). */
+  get afterburnerFlameShown(): boolean {
+    return this.current?.fighter?.nozzles.some((n) => n.flame?.show === true) ?? false;
   }
 
   /** Sets a part to `angle` radians about its hinge axis (relative to its rest pose). */

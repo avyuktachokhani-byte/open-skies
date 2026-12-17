@@ -19,7 +19,7 @@ export interface PlayerState {
   pitch: number;
   /** Roll, degrees, positive right wing down, −180…180. */
   roll: number;
-  /** Velocity north / east / down, m/s; magnitude at most 400. */
+  /** Velocity north / east / down, m/s; magnitude at most SPEED_MAX_MS. */
   vn: number;
   ve: number;
   vd: number;

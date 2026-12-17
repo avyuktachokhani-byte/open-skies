@@ -24,6 +24,17 @@
  *               is the rest pose. Fixed gear has retractAngleDeg 0.
  *  - props:     spin about `axis` (+Z, the thrust line); a positive angle is clockwise seen
  *               from the cockpit. props are numbered from the left wing to the right.
+ *
+ * Fighters (`fighter`) move every aerodynamic surface by MIXED commands: a surface's angle is
+ * the sum of its `gains` times the commands (pitch, roll, yaw: the control-surface commands
+ * -1..1 with the signs above; flap: flap degrees; speedbrake: extension 0..1; lef: leading-edge
+ * flap degrees), clamped to [minDeg, maxDeg], with the same hinge sign conventions (trailing /
+ * leading edge down, rudder trailing edge right, panel up / out positive). Their civil lists
+ * (flaps, ailerons, elevators, spoilers) are empty and `rudder` repeats the first rudder.
+ *  - nozzles:   each petal turns by (nozzle - restOpening) * degPerUnit about its axis
+ *               (positive opens); the flame node is shown only while the afterburner burns.
+ *  - canopy:    0 (closed) .. maxDeg (open).
+ *  - gearDoors: openDeg * the door's leg extension (open with the gear down).
  */
 
 import type { AircraftId } from '../sim/types';
@@ -60,6 +71,45 @@ export interface ModelProp {
   axis: ModelVec3;
 }
 
+/** Degrees of deflection per unit of each command (see the header). */
+export interface ModelSurfaceGains {
+  pitch?: number;
+  roll?: number;
+  yaw?: number;
+  flap?: number;
+  speedbrake?: number;
+  lef?: number;
+}
+
+export interface ModelSurface extends ModelHinge {
+  gains: ModelSurfaceGains;
+}
+
+export interface ModelNozzle {
+  /** Index into AircraftSpec.geometry.engines. */
+  engine: number;
+  /** Nozzle opening (Telemetry.nozzle) of the modelled rest pose. */
+  restOpening: number;
+  degPerUnit: number;
+  flame: { node: string; origin: ModelVec3 };
+  petals: readonly { node: string; pivot: ModelVec3; axis: ModelVec3 }[];
+}
+
+export interface ModelGearDoor {
+  node: string;
+  pivot: ModelVec3;
+  axis: ModelVec3;
+  leg: 'nose' | 'mainL' | 'mainR';
+  openDeg: number;
+}
+
+export interface FighterModelParts {
+  surfaces: readonly ModelSurface[];
+  nozzles: readonly ModelNozzle[];
+  canopy: ModelHinge;
+  gearDoors: readonly ModelGearDoor[];
+}
+
 export interface AircraftModelManifest {
   /** Path under the site root. */
   url: string;
@@ -77,6 +127,8 @@ export interface AircraftModelManifest {
   elevators: readonly ModelHinge[];
   rudder: ModelHinge;
   spoilers: readonly ModelHinge[];
+  /** Fighters only (see the header). */
+  fighter?: FighterModelParts;
 }
 
 export const AIRCRAFT_MODELS: Record<AircraftId, AircraftModelManifest> = {
@@ -245,5 +297,370 @@ export const AIRCRAFT_MODELS: Record<AircraftId, AircraftModelManifest> = {
       { node: 'spoiler_l', pivot: [15.5769, -0.1857, -5.0386], axis: [0.87332, 0.06389, -0.48294], minDeg: 0, maxDeg: 50 },
       { node: 'spoiler_r', pivot: [-15.5769, -0.1857, -5.0386], axis: [0.87332, -0.06389, 0.48294], minDeg: 0, maxDeg: 50 },
     ],
+  },
+  f16c: {
+    url: '/models/f16c.glb',
+    triangles: 13986,
+    bytes: 362552,
+    boundingRadiusM: 8.62,
+    boundsMin: [-4.725, -1.897, -6.44],
+    boundsMax: [4.725, 3.21, 8.61],
+    props: [],
+    gearRetractable: true,
+    gear: [
+      { node: 'gear_nose', id: 'nose', pivot: [0, -0.58, 3.46], retractAxis: [1, 0, 0], retractAngleDeg: 91.38242905386316 },
+      { node: 'gear_main_l', id: 'mainL', pivot: [0.84, -0.08, -0.69], retractAxis: [-0.46956, -0.16915, -0.86654], retractAngleDeg: 93.69798023406301 },
+      { node: 'gear_main_r', id: 'mainR', pivot: [-0.84, -0.08, -0.69], retractAxis: [-0.46956, 0.16915, 0.86654], retractAngleDeg: 93.69798023406301 },
+    ],
+    flaps: [],
+    ailerons: [],
+    elevators: [],
+    rudder: { node: 'rudder', pivot: [0, 1.8, -5.6177], axis: [0, 0.95141, -0.30793], minDeg: -30, maxDeg: 30 },
+    spoilers: [],
+    fighter: {
+      surfaces: [
+        { node: 'flaperon_l', pivot: [2.125, 0.1637, -1.5222], axis: [-0.99609, 0.00558, 0.08812], minDeg: -21.5, maxDeg: 21.5, gains: { roll: 21.5, flap: 1 } },
+        { node: 'flaperon_r', pivot: [-2.125, 0.1637, -1.5222], axis: [-0.99609, -0.00558, -0.08812], minDeg: -21.5, maxDeg: 21.5, gains: { roll: -21.5, flap: 1 } },
+        { node: 'lef_l', pivot: [2.801, 0.1599, -0.0434], axis: [0.81739, -0.00458, -0.57607], minDeg: -2, maxDeg: 25, gains: { lef: 1 } },
+        { node: 'lef_r', pivot: [-2.801, 0.1599, -0.0434], axis: [0.81739, 0.00458, 0.57607], minDeg: -2, maxDeg: 25, gains: { lef: 1 } },
+        { node: 'rudder', pivot: [0, 1.8, -5.6177], axis: [0, 0.95141, -0.30793], minDeg: -30, maxDeg: 30, gains: { yaw: 30 } },
+        { node: 'speedbrake_l_down', pivot: [0.86, -0.19, -5.01], axis: [-1, 0, 0], minDeg: 0, maxDeg: 60, gains: { speedbrake: 60 } },
+        { node: 'speedbrake_l_up', pivot: [0.86, 0.27, -5.01], axis: [1, 0, 0], minDeg: 0, maxDeg: 60, gains: { speedbrake: 60 } },
+        { node: 'speedbrake_r_down', pivot: [-0.86, -0.19, -5.01], axis: [-1, 0, 0], minDeg: 0, maxDeg: 60, gains: { speedbrake: 60 } },
+        { node: 'speedbrake_r_up', pivot: [-0.86, 0.27, -5.01], axis: [1, 0, 0], minDeg: 0, maxDeg: 60, gains: { speedbrake: 60 } },
+        { node: 'stabilator_l', pivot: [0.95, 0.13, -4.64], axis: [-0.98715, 0.15982, 0], minDeg: -25, maxDeg: 25, gains: { pitch: -25, roll: 5.4 } },
+        { node: 'stabilator_r', pivot: [-0.95, 0.13, -4.64], axis: [-0.98715, -0.15982, 0], minDeg: -25, maxDeg: 25, gains: { pitch: -25, roll: -5.4 } },
+      ],
+      nozzles: [
+        {
+          engine: 0,
+          restOpening: 0.15,
+          degPerUnit: 12,
+          flame: { node: 'ab_flame_0', origin: [0, -0.05, -5.99] },
+          petals: [
+            { node: 'nozzle_0_0', pivot: [0, 0.51, -5.41], axis: [1, 0, 0] },
+            { node: 'nozzle_0_1', pivot: [-0.2278, 0.4616, -5.41], axis: [0.9136, 0.4067, 0] },
+            { node: 'nozzle_0_2', pivot: [-0.4162, 0.3247, -5.41], axis: [0.6691, 0.7431, 0] },
+            { node: 'nozzle_0_3', pivot: [-0.5326, 0.123, -5.41], axis: [0.309, 0.9511, 0] },
+            { node: 'nozzle_0_4', pivot: [-0.5569, -0.1085, -5.41], axis: [-0.1045, 0.9945, 0] },
+            { node: 'nozzle_0_5', pivot: [-0.485, -0.33, -5.41], axis: [-0.5, 0.866, 0] },
+            { node: 'nozzle_0_6', pivot: [-0.3292, -0.503, -5.41], axis: [-0.809, 0.5878, 0] },
+            { node: 'nozzle_0_7', pivot: [-0.1164, -0.5978, -5.41], axis: [-0.9781, 0.2079, 0] },
+            { node: 'nozzle_0_8', pivot: [0.1164, -0.5978, -5.41], axis: [-0.9781, -0.2079, 0] },
+            { node: 'nozzle_0_9', pivot: [0.3292, -0.503, -5.41], axis: [-0.809, -0.5878, 0] },
+            { node: 'nozzle_0_10', pivot: [0.485, -0.33, -5.41], axis: [-0.5, -0.866, 0] },
+            { node: 'nozzle_0_11', pivot: [0.5569, -0.1085, -5.41], axis: [-0.1045, -0.9945, 0] },
+            { node: 'nozzle_0_12', pivot: [0.5326, 0.123, -5.41], axis: [0.309, -0.9511, 0] },
+            { node: 'nozzle_0_13', pivot: [0.4162, 0.3247, -5.41], axis: [0.6691, -0.7431, 0] },
+            { node: 'nozzle_0_14', pivot: [0.2278, 0.4616, -5.41], axis: [0.9136, -0.4067, 0] },
+          ],
+        },
+      ],
+      canopy: { node: 'canopy', pivot: [0, 0.92, 2.16], axis: [-1, 0, 0], minDeg: 0, maxDeg: 32 },
+      gearDoors: [],
+    },
+  },
+  fa18e: {
+    url: '/models/fa18e.glb',
+    triangles: 17840,
+    bytes: 461920,
+    boundingRadiusM: 10.92,
+    boundsMin: [-6.795, -1.946, -7.37],
+    boundsMax: [6.795, 3.039, 10.915],
+    props: [],
+    gearRetractable: true,
+    gear: [
+      { node: 'gear_nose', id: 'nose', pivot: [0, -0.45, 5.18], retractAxis: [-1, 0, 0], retractAngleDeg: 90.10450335435401 },
+      { node: 'gear_main_l', id: 'mainL', pivot: [1.2, -0.13, 0.18], retractAxis: [0.84164, 0.41255, -0.3485], retractAngleDeg: 78.04768733610736 },
+      { node: 'gear_main_r', id: 'mainR', pivot: [-1.2, -0.13, 0.18], retractAxis: [0.84164, -0.41255, 0.3485], retractAngleDeg: 78.04768733610736 },
+    ],
+    flaps: [],
+    ailerons: [],
+    elevators: [],
+    rudder: { node: 'rudder_l', pivot: [1.2791, 1.4222, -4.7928], axis: [0.32306, 0.88806, -0.32708], minDeg: -30, maxDeg: 30 },
+    spoilers: [],
+    fighter: {
+      surfaces: [
+        { node: 'aileron_l', pivot: [5.375, 0.1785, -1.7256], axis: [-0.99829, 0.05664, -0.01432], minDeg: -30, maxDeg: 45, gains: { roll: 25, flap: 0.93 } },
+        { node: 'aileron_r', pivot: [-5.375, 0.1785, -1.7256], axis: [-0.99829, -0.05664, 0.01432], minDeg: -30, maxDeg: 45, gains: { roll: -25, flap: 0.93 } },
+        { node: 'flap_l', pivot: [3.25, 0.2991, -1.6825], axis: [-0.99839, 0.05665, 0.00043], minDeg: -8, maxDeg: 45, gains: { flap: 1, roll: 8 } },
+        { node: 'flap_r', pivot: [-3.25, 0.2991, -1.6825], axis: [-0.99839, -0.05665, -0.00043], minDeg: -8, maxDeg: 45, gains: { flap: 1, roll: -8 } },
+        { node: 'lef_l', pivot: [4.325, 0.2381, -0.0694], axis: [0.92257, -0.05235, -0.38226], minDeg: -3, maxDeg: 34, gains: { lef: 1 } },
+        { node: 'lef_r', pivot: [-4.325, 0.2381, -0.0694], axis: [0.92257, 0.05235, 0.38226], minDeg: -3, maxDeg: 34, gains: { lef: 1 } },
+        { node: 'lex_spoiler_l', pivot: [1.1, 0.45, 3.93], axis: [1, 0, 0], minDeg: 0, maxDeg: 60, gains: { speedbrake: 60 } },
+        { node: 'lex_spoiler_r', pivot: [-1.1, 0.45, 3.93], axis: [1, 0, 0], minDeg: 0, maxDeg: 60, gains: { speedbrake: 60 } },
+        { node: 'rudder_l', pivot: [1.2791, 1.4222, -4.7928], axis: [0.32306, 0.88806, -0.32708], minDeg: -30, maxDeg: 30, gains: { yaw: 30 } },
+        { node: 'rudder_r', pivot: [-1.2791, 1.4222, -4.7928], axis: [0.32306, -0.88806, 0.32708], minDeg: -30, maxDeg: 30, gains: { yaw: -30 } },
+        { node: 'stabilator_l', pivot: [1.05, 0.12, -5.82], axis: [-0.99815, 0.06076, 0], minDeg: -24, maxDeg: 24, gains: { pitch: -24, roll: 6 } },
+        { node: 'stabilator_r', pivot: [-1.05, 0.12, -5.82], axis: [-0.99815, -0.06076, 0], minDeg: -24, maxDeg: 24, gains: { pitch: -24, roll: -6 } },
+      ],
+      nozzles: [
+        {
+          engine: 0,
+          restOpening: 0.15,
+          degPerUnit: 12,
+          flame: { node: 'ab_flame_0', origin: [0.48, -0.05, -6.37] },
+          petals: [
+            { node: 'nozzle_0_0', pivot: [0.48, 0.39, -6.02], axis: [1, 0, 0] },
+            { node: 'nozzle_0_1', pivot: [0.26, 0.3311, -6.02], axis: [0.866, 0.5, 0] },
+            { node: 'nozzle_0_2', pivot: [0.0989, 0.17, -6.02], axis: [0.5, 0.866, 0] },
+            { node: 'nozzle_0_3', pivot: [0.04, -0.05, -6.02], axis: [0, 1, 0] },
+            { node: 'nozzle_0_4', pivot: [0.0989, -0.27, -6.02], axis: [-0.5, 0.866, 0] },
+            { node: 'nozzle_0_5', pivot: [0.26, -0.4311, -6.02], axis: [-0.866, 0.5, 0] },
+            { node: 'nozzle_0_6', pivot: [0.48, -0.49, -6.02], axis: [-1, 0, 0] },
+            { node: 'nozzle_0_7', pivot: [0.7, -0.4311, -6.02], axis: [-0.866, -0.5, 0] },
+            { node: 'nozzle_0_8', pivot: [0.8611, -0.27, -6.02], axis: [-0.5, -0.866, 0] },
+            { node: 'nozzle_0_9', pivot: [0.92, -0.05, -6.02], axis: [0, -1, 0] },
+            { node: 'nozzle_0_10', pivot: [0.8611, 0.17, -6.02], axis: [0.5, -0.866, 0] },
+            { node: 'nozzle_0_11', pivot: [0.7, 0.3311, -6.02], axis: [0.866, -0.5, 0] },
+          ],
+        },
+        {
+          engine: 1,
+          restOpening: 0.15,
+          degPerUnit: 12,
+          flame: { node: 'ab_flame_1', origin: [-0.48, -0.05, -6.37] },
+          petals: [
+            { node: 'nozzle_1_0', pivot: [-0.48, 0.39, -6.02], axis: [1, 0, 0] },
+            { node: 'nozzle_1_1', pivot: [-0.7, 0.3311, -6.02], axis: [0.866, 0.5, 0] },
+            { node: 'nozzle_1_2', pivot: [-0.8611, 0.17, -6.02], axis: [0.5, 0.866, 0] },
+            { node: 'nozzle_1_3', pivot: [-0.92, -0.05, -6.02], axis: [0, 1, 0] },
+            { node: 'nozzle_1_4', pivot: [-0.8611, -0.27, -6.02], axis: [-0.5, 0.866, 0] },
+            { node: 'nozzle_1_5', pivot: [-0.7, -0.4311, -6.02], axis: [-0.866, 0.5, 0] },
+            { node: 'nozzle_1_6', pivot: [-0.48, -0.49, -6.02], axis: [-1, 0, 0] },
+            { node: 'nozzle_1_7', pivot: [-0.26, -0.4311, -6.02], axis: [-0.866, -0.5, 0] },
+            { node: 'nozzle_1_8', pivot: [-0.0989, -0.27, -6.02], axis: [-0.5, -0.866, 0] },
+            { node: 'nozzle_1_9', pivot: [-0.04, -0.05, -6.02], axis: [0, -1, 0] },
+            { node: 'nozzle_1_10', pivot: [-0.0989, 0.17, -6.02], axis: [0.5, -0.866, 0] },
+            { node: 'nozzle_1_11', pivot: [-0.26, 0.3311, -6.02], axis: [0.866, -0.5, 0] },
+          ],
+        },
+      ],
+      canopy: { node: 'canopy', pivot: [0, 0.89, 4.38], axis: [-1, 0, 0], minDeg: 0, maxDeg: 40 },
+      gearDoors: [],
+    },
+  },
+  f35a: {
+    url: '/models/f35a.glb',
+    triangles: 14880,
+    bytes: 373540,
+    boundingRadiusM: 8.7,
+    boundsMin: [-5.35, -1.946, -6.99],
+    boundsMax: [5.35, 2.539, 8.695],
+    props: [],
+    gearRetractable: true,
+    gear: [
+      { node: 'gear_nose', id: 'nose', pivot: [0, -0.52, 4.91], retractAxis: [-1, 0, 0], retractAngleDeg: 89.53563778538928 },
+      { node: 'gear_main_l', id: 'mainL', pivot: [1.45, -0.15, -0.29], retractAxis: [-0.4753, 0.16413, -0.86438], retractAngleDeg: 91.52280335372018 },
+      { node: 'gear_main_r', id: 'mainR', pivot: [-1.45, -0.15, -0.29], retractAxis: [-0.4753, -0.16413, 0.86438], retractAngleDeg: 91.52280335372018 },
+    ],
+    flaps: [],
+    ailerons: [],
+    elevators: [],
+    rudder: { node: 'rudder_l', pivot: [1.6734, 1.459, -5.3463], axis: [0.40463, 0.86738, -0.2897], minDeg: -30, maxDeg: 30 },
+    spoilers: [],
+    fighter: {
+      surfaces: [
+        { node: 'flaperon_l', pivot: [3.55, 0.1804, -2.5172], axis: [-0.99641, 0.01684, -0.08302], minDeg: -30, maxDeg: 30, gains: { roll: 25, flap: 1 } },
+        { node: 'flaperon_r', pivot: [-3.55, 0.1804, -2.5172], axis: [-0.99641, -0.01684, 0.08302], minDeg: -30, maxDeg: 30, gains: { roll: -25, flap: 1 } },
+        { node: 'lef_l', pivot: [3.575, 0.18, -0.5604], axis: [0.88457, -0.01495, -0.46616], minDeg: -3, maxDeg: 30, gains: { lef: 1 } },
+        { node: 'lef_r', pivot: [-3.575, 0.18, -0.5604], axis: [0.88457, 0.01495, 0.46616], minDeg: -3, maxDeg: 30, gains: { lef: 1 } },
+        { node: 'rudder_l', pivot: [1.6734, 1.459, -5.3463], axis: [0.40463, 0.86738, -0.2897], minDeg: -30, maxDeg: 30, gains: { yaw: 30, speedbrake: -25 } },
+        { node: 'rudder_r', pivot: [-1.6734, 1.459, -5.3463], axis: [0.40463, -0.86738, 0.2897], minDeg: -30, maxDeg: 30, gains: { yaw: -30, speedbrake: -25 } },
+        { node: 'stabilator_l', pivot: [1.25, 0.17, -5.19], axis: [-0.99996, 0.0087, 0], minDeg: -25, maxDeg: 25, gains: { pitch: -25, roll: 6 } },
+        { node: 'stabilator_r', pivot: [-1.25, 0.17, -5.19], axis: [-0.99996, -0.0087, 0], minDeg: -25, maxDeg: 25, gains: { pitch: -25, roll: -6 } },
+      ],
+      nozzles: [
+        {
+          engine: 0,
+          restOpening: 0.15,
+          degPerUnit: 11,
+          flame: { node: 'ab_flame_0', origin: [0, 0, -4.99] },
+          petals: [
+            { node: 'nozzle_0_0', pivot: [0, 0.6, -4.69], axis: [1, 0, 0] },
+            { node: 'nozzle_0_1', pivot: [-0.2603, 0.5406, -4.69], axis: [0.901, 0.4339, 0] },
+            { node: 'nozzle_0_2', pivot: [-0.4691, 0.3741, -4.69], axis: [0.6235, 0.7818, 0] },
+            { node: 'nozzle_0_3', pivot: [-0.585, 0.1335, -4.69], axis: [0.2225, 0.9749, 0] },
+            { node: 'nozzle_0_4', pivot: [-0.585, -0.1335, -4.69], axis: [-0.2225, 0.9749, 0] },
+            { node: 'nozzle_0_5', pivot: [-0.4691, -0.3741, -4.69], axis: [-0.6235, 0.7818, 0] },
+            { node: 'nozzle_0_6', pivot: [-0.2603, -0.5406, -4.69], axis: [-0.901, 0.4339, 0] },
+            { node: 'nozzle_0_7', pivot: [0, -0.6, -4.69], axis: [-1, 0, 0] },
+            { node: 'nozzle_0_8', pivot: [0.2603, -0.5406, -4.69], axis: [-0.901, -0.4339, 0] },
+            { node: 'nozzle_0_9', pivot: [0.4691, -0.3741, -4.69], axis: [-0.6235, -0.7818, 0] },
+            { node: 'nozzle_0_10', pivot: [0.585, -0.1335, -4.69], axis: [-0.2225, -0.9749, 0] },
+            { node: 'nozzle_0_11', pivot: [0.585, 0.1335, -4.69], axis: [0.2225, -0.9749, 0] },
+            { node: 'nozzle_0_12', pivot: [0.4691, 0.3741, -4.69], axis: [0.6235, -0.7818, 0] },
+            { node: 'nozzle_0_13', pivot: [0.2603, 0.5406, -4.69], axis: [0.901, -0.4339, 0] },
+          ],
+        },
+      ],
+      canopy: { node: 'canopy', pivot: [0, 0.6, 6.74], axis: [1, 0, 0], minDeg: 0, maxDeg: 30 },
+      gearDoors: [],
+    },
+  },
+  typhoon: {
+    url: '/models/typhoon.glb',
+    triangles: 17156,
+    bytes: 448256,
+    boundingRadiusM: 9.12,
+    boundsMin: [-5.457, -1.846, -6.79],
+    boundsMax: [5.457, 3.53, 9.11],
+    props: [],
+    gearRetractable: true,
+    gear: [
+      { node: 'gear_nose', id: 'nose', pivot: [0, -0.65, 3.86], retractAxis: [1, 0, 0], retractAngleDeg: 89.45327581298973 },
+      { node: 'gear_main_l', id: 'mainL', pivot: [1.62, -0.02, -0.24], retractAxis: [0.60194, 0.24379, -0.76041], retractAngleDeg: 94.37935595968608 },
+      { node: 'gear_main_r', id: 'mainR', pivot: [-1.62, -0.02, -0.24], retractAxis: [0.60194, -0.24379, 0.76041], retractAngleDeg: 94.37935595968608 },
+    ],
+    flaps: [],
+    ailerons: [],
+    elevators: [],
+    rudder: { node: 'rudder', pivot: [0, 2.07, -5.9742], axis: [0, 0.93731, -0.3485], minDeg: -30, maxDeg: 30 },
+    spoilers: [],
+    fighter: {
+      surfaces: [
+        { node: 'airbrake', pivot: [0, 1.25, 1.11], axis: [1, 0, 0], minDeg: 0, maxDeg: 50, gains: { speedbrake: 50 } },
+        { node: 'canard_l', pivot: [0.5, 0.31, 4.26], axis: [-0.99995, 0.01, 0], minDeg: -25, maxDeg: 25, gains: { pitch: 20 } },
+        { node: 'canard_r', pivot: [-0.5, 0.31, 4.26], axis: [-0.99995, -0.01, 0], minDeg: -25, maxDeg: 25, gains: { pitch: 20 } },
+        { node: 'flaperon_in_l', pivot: [1.975, -0.0147, -4.1776], axis: [-0.9836, 0.02261, 0.17893], minDeg: -30, maxDeg: 30, gains: { pitch: -18, roll: 10 } },
+        { node: 'flaperon_in_r', pivot: [-1.975, -0.0147, -4.1776], axis: [-0.9836, -0.02261, -0.17893], minDeg: -30, maxDeg: 30, gains: { pitch: -18, roll: -10 } },
+        { node: 'flaperon_out_l', pivot: [4.05, -0.0624, -4.3747], axis: [-0.96715, 0.02223, 0.25321], minDeg: -30, maxDeg: 30, gains: { pitch: -12, roll: 22 } },
+        { node: 'flaperon_out_r', pivot: [-4.05, -0.0624, -4.3747], axis: [-0.96715, -0.02223, -0.25321], minDeg: -30, maxDeg: 30, gains: { pitch: -12, roll: -22 } },
+        { node: 'rudder', pivot: [0, 2.07, -5.9742], axis: [0, 0.93731, -0.3485], minDeg: -30, maxDeg: 30, gains: { yaw: 30 } },
+        { node: 'slat_in_l', pivot: [2.15, -0.0187, -0.0025], axis: [0.64202, -0.01476, -0.76655], minDeg: 0, maxDeg: 25, gains: { lef: 1 } },
+        { node: 'slat_in_r', pivot: [-2.15, -0.0187, -0.0025], axis: [0.64202, 0.01476, 0.76655], minDeg: 0, maxDeg: 25, gains: { lef: 1 } },
+        { node: 'slat_out_l', pivot: [4.025, -0.0618, -2.3019], axis: [0.65051, -0.01495, -0.75935], minDeg: 0, maxDeg: 25, gains: { lef: 1 } },
+        { node: 'slat_out_r', pivot: [-4.025, -0.0618, -2.3019], axis: [0.65051, 0.01495, 0.75935], minDeg: 0, maxDeg: 25, gains: { lef: 1 } },
+      ],
+      nozzles: [
+        {
+          engine: 0,
+          restOpening: 0.15,
+          degPerUnit: 12,
+          flame: { node: 'ab_flame_0', origin: [0.45, -0.05, -5.79] },
+          petals: [
+            { node: 'nozzle_0_0', pivot: [0.45, 0.36, -5.49], axis: [1, 0, 0] },
+            { node: 'nozzle_0_1', pivot: [0.245, 0.3051, -5.49], axis: [0.866, 0.5, 0] },
+            { node: 'nozzle_0_2', pivot: [0.0949, 0.155, -5.49], axis: [0.5, 0.866, 0] },
+            { node: 'nozzle_0_3', pivot: [0.04, -0.05, -5.49], axis: [0, 1, 0] },
+            { node: 'nozzle_0_4', pivot: [0.0949, -0.255, -5.49], axis: [-0.5, 0.866, 0] },
+            { node: 'nozzle_0_5', pivot: [0.245, -0.4051, -5.49], axis: [-0.866, 0.5, 0] },
+            { node: 'nozzle_0_6', pivot: [0.45, -0.46, -5.49], axis: [-1, 0, 0] },
+            { node: 'nozzle_0_7', pivot: [0.655, -0.4051, -5.49], axis: [-0.866, -0.5, 0] },
+            { node: 'nozzle_0_8', pivot: [0.8051, -0.255, -5.49], axis: [-0.5, -0.866, 0] },
+            { node: 'nozzle_0_9', pivot: [0.86, -0.05, -5.49], axis: [0, -1, 0] },
+            { node: 'nozzle_0_10', pivot: [0.8051, 0.155, -5.49], axis: [0.5, -0.866, 0] },
+            { node: 'nozzle_0_11', pivot: [0.655, 0.3051, -5.49], axis: [0.866, -0.5, 0] },
+          ],
+        },
+        {
+          engine: 1,
+          restOpening: 0.15,
+          degPerUnit: 12,
+          flame: { node: 'ab_flame_1', origin: [-0.45, -0.05, -5.79] },
+          petals: [
+            { node: 'nozzle_1_0', pivot: [-0.45, 0.36, -5.49], axis: [1, 0, 0] },
+            { node: 'nozzle_1_1', pivot: [-0.655, 0.3051, -5.49], axis: [0.866, 0.5, 0] },
+            { node: 'nozzle_1_2', pivot: [-0.8051, 0.155, -5.49], axis: [0.5, 0.866, 0] },
+            { node: 'nozzle_1_3', pivot: [-0.86, -0.05, -5.49], axis: [0, 1, 0] },
+            { node: 'nozzle_1_4', pivot: [-0.8051, -0.255, -5.49], axis: [-0.5, 0.866, 0] },
+            { node: 'nozzle_1_5', pivot: [-0.655, -0.4051, -5.49], axis: [-0.866, 0.5, 0] },
+            { node: 'nozzle_1_6', pivot: [-0.45, -0.46, -5.49], axis: [-1, 0, 0] },
+            { node: 'nozzle_1_7', pivot: [-0.245, -0.4051, -5.49], axis: [-0.866, -0.5, 0] },
+            { node: 'nozzle_1_8', pivot: [-0.0949, -0.255, -5.49], axis: [-0.5, -0.866, 0] },
+            { node: 'nozzle_1_9', pivot: [-0.04, -0.05, -5.49], axis: [0, -1, 0] },
+            { node: 'nozzle_1_10', pivot: [-0.0949, 0.155, -5.49], axis: [0.5, -0.866, 0] },
+            { node: 'nozzle_1_11', pivot: [-0.245, 0.3051, -5.49], axis: [0.866, -0.5, 0] },
+          ],
+        },
+      ],
+      canopy: { node: 'canopy', pivot: [0, 0.97, 1.96], axis: [-1, 0, 0], minDeg: 0, maxDeg: 40 },
+      gearDoors: [],
+    },
+  },
+  su27: {
+    url: '/models/su27.glb',
+    triangles: 19732,
+    bytes: 510040,
+    boundingRadiusM: 13.23,
+    boundsMin: [-7.35, -2.119, -8.71],
+    boundsMax: [7.35, 3.952, 13.22],
+    props: [],
+    gearRetractable: true,
+    gear: [
+      { node: 'gear_nose', id: 'nose', pivot: [0, -0.146, 5.62], retractAxis: [1, 0, 0], retractAngleDeg: 89.44158736201949 },
+      { node: 'gear_main_l', id: 'mainL', pivot: [2.15, 0.356, -1.38], retractAxis: [-0.87708, -0.16594, -0.45078], retractAngleDeg: 58.407424634069166 },
+      { node: 'gear_main_r', id: 'mainR', pivot: [-2.15, 0.356, -1.38], retractAxis: [-0.87708, 0.16594, 0.45078], retractAngleDeg: 58.407424634069166 },
+    ],
+    flaps: [],
+    ailerons: [],
+    elevators: [],
+    rudder: { node: 'rudder_l', pivot: [2.17, 1.9557, -5.4443], axis: [0, 0.98623, -0.16536], minDeg: -25, maxDeg: 25 },
+    spoilers: [],
+    fighter: {
+      surfaces: [
+        { node: 'airbrake', pivot: [0, 1.456, 5.12], axis: [1, 0, 0], minDeg: 0, maxDeg: 54, gains: { speedbrake: 54 } },
+        { node: 'flaperon_l', pivot: [3.9, 0.2206, -3.1731], axis: [-0.9794, 0.07703, 0.18664], minDeg: -20, maxDeg: 35, gains: { roll: 20, flap: 1 } },
+        { node: 'flaperon_r', pivot: [-3.9, 0.2206, -3.1731], axis: [-0.9794, -0.07703, -0.18664], minDeg: -20, maxDeg: 35, gains: { roll: -20, flap: 1 } },
+        { node: 'lef_l', pivot: [4.625, 0.1635, -0.6715], axis: [0.7862, -0.06184, -0.61487], minDeg: -2, maxDeg: 30, gains: { lef: 1 } },
+        { node: 'lef_r', pivot: [-4.625, 0.1635, -0.6715], axis: [0.7862, 0.06184, 0.61487], minDeg: -2, maxDeg: 30, gains: { lef: 1 } },
+        { node: 'rudder_l', pivot: [2.17, 1.9557, -5.4443], axis: [0, 0.98623, -0.16536], minDeg: -25, maxDeg: 25, gains: { yaw: 25 } },
+        { node: 'rudder_r', pivot: [-2.17, 1.9557, -5.4443], axis: [0, -0.98623, 0.16536], minDeg: -25, maxDeg: 25, gains: { yaw: -25 } },
+        { node: 'stabilator_l', pivot: [2.42, 0.29, -6.53], axis: [-0.99999, 0.0051, 0], minDeg: -20, maxDeg: 20, gains: { pitch: -20, roll: 6 } },
+        { node: 'stabilator_r', pivot: [-2.42, 0.29, -6.53], axis: [-0.99999, -0.0051, 0], minDeg: -20, maxDeg: 20, gains: { pitch: -20, roll: -6 } },
+      ],
+      nozzles: [
+        {
+          engine: 0,
+          restOpening: 0.15,
+          degPerUnit: 12,
+          flame: { node: 'ab_flame_0', origin: [1.55, -0.219, -6.63] },
+          petals: [
+            { node: 'nozzle_0_0', pivot: [1.55, 0.291, -6.33], axis: [1, 0, 0] },
+            { node: 'nozzle_0_1', pivot: [1.3548, 0.2522, -6.33], axis: [0.9239, 0.3827, 0] },
+            { node: 'nozzle_0_2', pivot: [1.1894, 0.1416, -6.33], axis: [0.7071, 0.7071, 0] },
+            { node: 'nozzle_0_3', pivot: [1.0788, -0.0238, -6.33], axis: [0.3827, 0.9239, 0] },
+            { node: 'nozzle_0_4', pivot: [1.04, -0.219, -6.33], axis: [0, 1, 0] },
+            { node: 'nozzle_0_5', pivot: [1.0788, -0.4142, -6.33], axis: [-0.3827, 0.9239, 0] },
+            { node: 'nozzle_0_6', pivot: [1.1894, -0.5796, -6.33], axis: [-0.7071, 0.7071, 0] },
+            { node: 'nozzle_0_7', pivot: [1.3548, -0.6902, -6.33], axis: [-0.9239, 0.3827, 0] },
+            { node: 'nozzle_0_8', pivot: [1.55, -0.729, -6.33], axis: [-1, 0, 0] },
+            { node: 'nozzle_0_9', pivot: [1.7452, -0.6902, -6.33], axis: [-0.9239, -0.3827, 0] },
+            { node: 'nozzle_0_10', pivot: [1.9106, -0.5796, -6.33], axis: [-0.7071, -0.7071, 0] },
+            { node: 'nozzle_0_11', pivot: [2.0212, -0.4142, -6.33], axis: [-0.3827, -0.9239, 0] },
+            { node: 'nozzle_0_12', pivot: [2.06, -0.219, -6.33], axis: [0, -1, 0] },
+            { node: 'nozzle_0_13', pivot: [2.0212, -0.0238, -6.33], axis: [0.3827, -0.9239, 0] },
+            { node: 'nozzle_0_14', pivot: [1.9106, 0.1416, -6.33], axis: [0.7071, -0.7071, 0] },
+            { node: 'nozzle_0_15', pivot: [1.7452, 0.2522, -6.33], axis: [0.9239, -0.3827, 0] },
+          ],
+        },
+        {
+          engine: 1,
+          restOpening: 0.15,
+          degPerUnit: 12,
+          flame: { node: 'ab_flame_1', origin: [-1.55, -0.219, -6.63] },
+          petals: [
+            { node: 'nozzle_1_0', pivot: [-1.55, 0.291, -6.33], axis: [1, 0, 0] },
+            { node: 'nozzle_1_1', pivot: [-1.7452, 0.2522, -6.33], axis: [0.9239, 0.3827, 0] },
+            { node: 'nozzle_1_2', pivot: [-1.9106, 0.1416, -6.33], axis: [0.7071, 0.7071, 0] },
+            { node: 'nozzle_1_3', pivot: [-2.0212, -0.0238, -6.33], axis: [0.3827, 0.9239, 0] },
+            { node: 'nozzle_1_4', pivot: [-2.06, -0.219, -6.33], axis: [0, 1, 0] },
+            { node: 'nozzle_1_5', pivot: [-2.0212, -0.4142, -6.33], axis: [-0.3827, 0.9239, 0] },
+            { node: 'nozzle_1_6', pivot: [-1.9106, -0.5796, -6.33], axis: [-0.7071, 0.7071, 0] },
+            { node: 'nozzle_1_7', pivot: [-1.7452, -0.6902, -6.33], axis: [-0.9239, 0.3827, 0] },
+            { node: 'nozzle_1_8', pivot: [-1.55, -0.729, -6.33], axis: [-1, 0, 0] },
+            { node: 'nozzle_1_9', pivot: [-1.3548, -0.6902, -6.33], axis: [-0.9239, -0.3827, 0] },
+            { node: 'nozzle_1_10', pivot: [-1.1894, -0.5796, -6.33], axis: [-0.7071, -0.7071, 0] },
+            { node: 'nozzle_1_11', pivot: [-1.0788, -0.4142, -6.33], axis: [-0.3827, -0.9239, 0] },
+            { node: 'nozzle_1_12', pivot: [-1.04, -0.219, -6.33], axis: [0, -1, 0] },
+            { node: 'nozzle_1_13', pivot: [-1.0788, -0.0238, -6.33], axis: [0.3827, -0.9239, 0] },
+            { node: 'nozzle_1_14', pivot: [-1.1894, 0.1416, -6.33], axis: [0.7071, -0.7071, 0] },
+            { node: 'nozzle_1_15', pivot: [-1.3548, 0.2522, -6.33], axis: [0.9239, -0.3827, 0] },
+          ],
+        },
+      ],
+      canopy: { node: 'canopy', pivot: [0, 1.494, 5.52], axis: [-1, 0, 0], minDeg: 0, maxDeg: 35 },
+      gearDoors: [],
+    },
   },
 };

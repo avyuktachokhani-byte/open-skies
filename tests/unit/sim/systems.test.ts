@@ -4,11 +4,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { AIRCRAFT, AIRCRAFT_IDS, cruiseSafeSpeedMs } from '@/sim';
+import { AIRCRAFT, CIVIL_AIRCRAFT_IDS, cruiseSafeSpeedMs } from '@/sim';
 import { FT, KT, controls, env, fly, groundPlane, isJet, modelOf } from './helpers';
 import { CALM, GEOID } from './measure';
 
-describe.each(AIRCRAFT_IDS)('%s engines', (id) => {
+describe.each(CIVIL_AIRCRAFT_IDS)('%s engines', (id) => {
   const spec = AIRCRAFT[id];
   const pub = spec.published;
   const jet = isJet(id);
@@ -97,7 +97,7 @@ describe.each(AIRCRAFT_IDS)('%s engines', (id) => {
   });
 });
 
-describe.each(AIRCRAFT_IDS)('%s systems', (id) => {
+describe.each(CIVIL_AIRCRAFT_IDS)('%s systems', (id) => {
   const spec = AIRCRAFT[id];
   const pub = spec.published;
 

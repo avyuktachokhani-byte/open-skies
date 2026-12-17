@@ -39,6 +39,12 @@ export interface CollisionSource {
    * `dirEcef` is a unit vector. A ray that starts inside a solid hits at distance 0.
    */
   raycast(originEcef: Vec3, dirEcef: Vec3, maxDistM: number): RaycastHit | null;
+  /**
+   * Broadphase: false only when no solid of the source comes within radiusM of a point, so
+   * that no segment inside that sphere can hit one. true means "maybe". A source without it is
+   * always asked. Used by the airframe sweep to skip its rays where there is nothing to hit.
+   */
+  mayHitSphere?(centreEcef: Vec3, radiusM: number): boolean;
   /** Loads whatever the source needs to answer queries within radiusM of a point. */
   ensureLoaded?(latRad: number, lonRad: number, radiusM: number): Promise<boolean>;
 }
@@ -231,6 +237,16 @@ export class BoxCollisionSource implements CollisionSource {
       }
     }
     return best;
+  }
+
+  mayHitSphere(centreEcef: Vec3, radiusM: number): boolean {
+    for (const prepared of this.boxes) {
+      const { origin } = prepared;
+      if (Math.hypot(centreEcef[0] - origin[0], centreEcef[1] - origin[1], centreEcef[2] - origin[2]) - prepared.reachM <= radiusM) {
+        return true;
+      }
+    }
+    return false;
   }
 
   raycast(originEcef: Vec3, dirEcef: Vec3, maxDistM: number): RaycastHit | null {

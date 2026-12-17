@@ -7,6 +7,7 @@ import { useTelemetry } from '@/components/hud/useTelemetry';
 import { CameraIcon, CockpitIcon } from '@/components/ui/icons';
 import type { Engine } from '@/engine/Engine';
 import { isTypingTarget } from '@/engine/input/keyboard';
+import { throttleDetent, type FlightModelParams } from '@/sim';
 import { useFlightStore } from '@/state/flightStore';
 import { useSettingsStore } from '@/state/settingsStore';
 import { useUiStore } from '@/state/uiStore';
@@ -82,12 +83,16 @@ export function useCoarsePointer(): boolean {
 /** Lever positions and aircraft equipment the buttons show, sampled a few times a second. */
 interface Levers {
   throttle: number;
+  /** MIL detent of an afterburning type, else null. */
+  throttleDetent: number | null;
   flapIndex: number;
   flapCount: number;
   flapLabel: string;
   gearRetractable: boolean;
   gearDown: boolean;
   hasSpoilers: boolean;
+  /** Fighters: the spoiler control is the speedbrake. */
+  speedbrake: boolean;
   spoilerOut: boolean;
   parkingBrake: boolean;
 }
@@ -98,12 +103,14 @@ function readLevers(engine: Engine): Levers {
   const flapIndex = controls.flapIndex;
   return {
     throttle: Math.round(controls.throttle * 1000) / 1000,
+    throttleDetent: throttleDetent(spec),
     flapIndex,
     flapCount: spec.flaps.length,
     flapLabel: spec.flaps[flapIndex]?.label ?? '',
     gearRetractable: spec.geometry.gearRetractable,
     gearDown: controls.gearDown,
     hasSpoilers: spec.hasSpoilers,
+    speedbrake: (spec.model as FlightModelParams).fighter !== undefined,
     spoilerOut: controls.spoiler > 0.5,
     parkingBrake: controls.parkingBrake,
   };
@@ -113,12 +120,14 @@ function sameLevers(a: Levers | null, b: Levers): boolean {
   return (
     a !== null &&
     a.throttle === b.throttle &&
+    a.throttleDetent === b.throttleDetent &&
     a.flapIndex === b.flapIndex &&
     a.flapCount === b.flapCount &&
     a.flapLabel === b.flapLabel &&
     a.gearRetractable === b.gearRetractable &&
     a.gearDown === b.gearDown &&
     a.hasSpoilers === b.hasSpoilers &&
+    a.speedbrake === b.speedbrake &&
     a.spoilerOut === b.spoilerOut &&
     a.parkingBrake === b.parkingBrake
   );
@@ -218,7 +227,7 @@ function TouchControlsPanel({ engine }: { engine: Engine }) {
       onContextMenu={(event) => event.preventDefault()}
     >
       <div ref={leftRef} className={styles.left}>
-        <ThrottleSlider engine={engine} throttle={levers.throttle} />
+        <ThrottleSlider engine={engine} throttle={levers.throttle} detent={levers.throttleDetent} />
         <div className={styles.buttons} role="group" aria-label="Aircraft controls">
           <TapButton
             label={`Flaps up one notch (now ${levers.flapLabel})`}
@@ -254,8 +263,8 @@ function TouchControlsPanel({ engine }: { engine: Engine }) {
           />
           {levers.hasSpoilers ? (
             <TapButton
-              label={`Spoilers (now ${levers.spoilerOut ? 'out' : 'in'})`}
-              caption="SPLR"
+              label={`${levers.speedbrake ? 'Speedbrake' : 'Spoilers'} (now ${levers.spoilerOut ? 'out' : 'in'})`}
+              caption={levers.speedbrake ? 'SPD BRK' : 'SPLR'}
               value={levers.spoilerOut ? 'OUT' : 'IN'}
               icon={<SpoilerIcon />}
               pressed={levers.spoilerOut}

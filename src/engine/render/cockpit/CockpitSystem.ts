@@ -320,6 +320,8 @@ export class CockpitSystem implements EngineSubsystem {
     const scene = new Scene();
     this.scene = scene;
     this.camera = new PerspectiveCamera(58, 1, COCKPIT_NEAR_M, COCKPIT_FAR_M);
+    // In the scene so that what rides on it (a helmet display) is drawn.
+    scene.add(this.camera);
     this.hemisphere = new HemisphereLight(0xdfe8f5, 0x4a4238, 1);
     this.sunLight = new DirectionalLight(0xfff4e0, 1);
     this.flood = new AmbientLight(0xffd9a0, 0);
@@ -407,8 +409,13 @@ export class CockpitSystem implements EngineSubsystem {
     }
     if (this.current !== null) {
       this.scene.remove(this.current.root);
+      this.current.hmd?.removeFromParent();
     }
     this.scene.add(cockpit.root);
+    if (cockpit.hmd !== null && this.camera !== null) {
+      // The helmet display turns with the head: it rides on the camera.
+      this.camera.add(cockpit.hmd);
+    }
     this.current = cockpit;
     this.readings = createReadings(this.deps.flight.spec);
     for (const surface of cockpit.surfaces) {
@@ -468,7 +475,19 @@ export class CockpitSystem implements EngineSubsystem {
     const flight = this.deps.flight;
     const date = JulianDate.toDate(this.deps.viewer.clock.currentTime);
     const utcHours = date.getUTCHours() + date.getUTCMinutes() / 60 + date.getUTCSeconds() / 3600;
-    updateReadings(flight.spec, flight.telemetry, { omega: flight.state.omega, massKg: flight.state.massKg, utcHours }, readings);
+    // Only a helmet display depends on where the head points (and repaints as it turns).
+    const look = cockpit.hmd === null ? undefined : this.deps.cameras.lookState;
+    updateReadings(
+      flight.spec,
+      flight.telemetry,
+      {
+        omega: flight.state.omega,
+        massKg: flight.state.massKg,
+        utcHours,
+        look: look === undefined ? undefined : { yawDeg: (look.yaw * 180) / Math.PI, pitchDeg: (look.pitch * 180) / Math.PI },
+      },
+      readings,
+    );
     const key = readingsKey(readings);
     for (const surface of cockpit.surfaces) {
       if (surface.dueInS > 0 && surface.lastKey !== '') {

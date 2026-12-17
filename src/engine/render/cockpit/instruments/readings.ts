@@ -75,6 +75,25 @@ export interface InstrumentReadings {
   /** Static and total air temperature, degrees C (ISA at the aircraft's altitude; TAT adds ram rise). */
   satC: number;
   tatC: number;
+  /** Angle of attack and sideslip, degrees (HUD flight-path marker, AoA indexer). */
+  alphaDeg: number;
+  betaDeg: number;
+  /** Normal load factor, g, and the highest seen since this cockpit was shown (max-g memory). */
+  gLoad: number;
+  maxGLoad: number;
+  /** Afterburning engines (null for types without): afterburner state, nozzle opening 0..1, power level 0..100, lever detent. */
+  afterburner: 'off' | 'lighting' | 'lit' | null;
+  afterburnerFraction: number;
+  nozzle: number | null;
+  powerLevel: number | null;
+  leverDetent: number | null;
+  /** Leading-edge flap angle, degrees (null when the flight model reports none). */
+  lefDeg: number | null;
+  /** A flight-control limiter (g or AoA) is reducing the pilot's command. */
+  limiterActive: boolean;
+  /** Where the pilot's head points, degrees (helmet display): positive right / up. */
+  lookYawDeg: number;
+  lookPitchDeg: number;
 }
 
 export function createReadings(spec: AircraftSpec): InstrumentReadings {
@@ -111,6 +130,19 @@ export function createReadings(spec: AircraftSpec): InstrumentReadings {
     utcHours: 0,
     satC: 15,
     tatC: 15,
+    alphaDeg: 0,
+    betaDeg: 0,
+    gLoad: 1,
+    maxGLoad: 1,
+    afterburner: null,
+    afterburnerFraction: 0,
+    nozzle: null,
+    powerLevel: null,
+    leverDetent: null,
+    lefDeg: null,
+    limiterActive: false,
+    lookYawDeg: 0,
+    lookPitchDeg: 0,
   };
 }
 
@@ -120,6 +152,8 @@ export interface ReadingExtras {
   omega: readonly number[];
   massKg: number;
   utcHours: number;
+  /** Head direction, degrees (positive right / up); omitted = straight ahead. */
+  look?: { yawDeg: number; pitchDeg: number };
 }
 
 const atmosphere: Atmosphere = { temperatureK: 0, pressurePa: 0, densityKgM3: 0, speedOfSoundMs: 0 };
@@ -167,6 +201,19 @@ export function updateReadings(
   isaAtmosphere(source.altMslM, 0, atmosphere);
   out.satC = atmosphere.temperatureK - KELVIN;
   out.tatC = atmosphere.temperatureK * (1 + RAM_RISE_FACTOR * source.mach * source.mach) - KELVIN;
+  out.alphaDeg = source.alphaDeg;
+  out.betaDeg = source.betaDeg;
+  out.gLoad = source.gLoad;
+  out.maxGLoad = Math.max(out.maxGLoad, source.gLoad);
+  out.afterburner = source.afterburner ?? null;
+  out.afterburnerFraction = source.afterburnerFraction ?? 0;
+  out.nozzle = source.nozzle ?? null;
+  out.powerLevel = source.powerLevel ?? null;
+  out.leverDetent = source.leverDetent ?? null;
+  out.lefDeg = source.lefDeg ?? null;
+  out.limiterActive = source.limiterActive ?? false;
+  out.lookYawDeg = extras.look?.yawDeg ?? 0;
+  out.lookPitchDeg = extras.look?.pitchDeg ?? 0;
   return out;
 }
 
@@ -207,5 +254,17 @@ export function readingsKey(r: InstrumentReadings): string {
     r.grossWeightT.toFixed(1),
     Math.floor(r.utcHours * 60),
     r.tatC.toFixed(0),
+    r.alphaDeg.toFixed(1),
+    r.betaDeg.toFixed(1),
+    r.gLoad.toFixed(2),
+    r.maxGLoad.toFixed(1),
+    r.afterburner ?? '-',
+    r.afterburnerFraction.toFixed(2),
+    r.nozzle === null ? '-' : r.nozzle.toFixed(2),
+    r.powerLevel === null ? '-' : r.powerLevel.toFixed(0),
+    r.lefDeg === null ? '-' : r.lefDeg.toFixed(0),
+    r.limiterActive ? 1 : 0,
+    r.lookYawDeg.toFixed(1),
+    r.lookPitchDeg.toFixed(1),
   ].join('|');
 }

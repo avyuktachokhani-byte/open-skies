@@ -101,9 +101,11 @@ export function buildCab(kit: MeshKit, cab: CabSpec): FullBand {
     const h0i = add(h0, inward, depth);
     const h1i = add(h1, inward, depth);
 
-    // Walls below the sill and above the head.
+    // Walls below the sill and above the head (a bubble canopy has none above).
     kit.color(cab.colors.wall).quad(s0, s1, floor[i + 1], floor[i]);
-    kit.color(cab.colors.roof).quad(h0, h1, roof[i + 1], roof[i]);
+    if (cab.openRoof !== true) {
+      kit.color(cab.colors.roof).quad(h0, h1, roof[i + 1], roof[i]);
+    }
 
     kit.color(cab.colors.frame);
     if (segments[i] === 'post') {
@@ -113,18 +115,26 @@ export function buildCab(kit: MeshKit, cab: CabSpec): FullBand {
       kit.quad(s0, s1, s1i, s0i);
       kit.quad(h0, h1, h1i, h0i);
     } else {
-      // Window: sill and head ledges.
+      // Window: sill and head ledges (no head ledge under a frameless bubble).
       kit.quad(s0, s1, s1i, s0i);
-      kit.quad(h0, h1, h1i, h0i);
+      if (cab.headFrame !== false) {
+        kit.quad(h0, h1, h1i, h0i);
+      }
     }
   }
 
-  // Roof and floor plates, and the aft bulkhead.
-  kit.color(cab.colors.roof);
-  flatPolygon(kit, roof, 'y');
+  // Roof and floor plates, and the aft bulkhead (up to the sill only under a bubble canopy).
+  if (cab.openRoof !== true) {
+    kit.color(cab.colors.roof);
+    flatPolygon(kit, roof, 'y');
+  }
   kit.color(cab.colors.floor);
   flatPolygon(kit, floor, 'y');
   kit.color(cab.colors.aft);
-  flatPolygon(kit, [floor[0], sill[0], head[0], roof[0], roof[n - 1], head[n - 1], sill[n - 1], floor[n - 1]], 'z');
+  if (cab.openRoof === true) {
+    flatPolygon(kit, [floor[0], sill[0], sill[n - 1], floor[n - 1]], 'z');
+  } else {
+    flatPolygon(kit, [floor[0], sill[0], head[0], roof[0], roof[n - 1], head[n - 1], sill[n - 1], floor[n - 1]], 'z');
+  }
   return band;
 }

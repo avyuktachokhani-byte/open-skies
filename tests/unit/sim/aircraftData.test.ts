@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AIRCRAFT_DATA, AIRCRAFT_DIMENSIONS, bodyPoint, gearContact, highLiftPosition } from '@/sim/aircraft/data';
-import { AIRCRAFT_IDS, type AircraftData, type AircraftId, type GearPoint, type Vec3 } from '@/sim/types';
+import { AIRCRAFT_IDS, CIVIL_AIRCRAFT_IDS, type AircraftData, type AircraftId, type CivilAircraftId, type GearPoint, type Vec3 } from '@/sim/types';
 
 const PISTONS: readonly AircraftId[] = ['c172s', 'da62'];
 const JETS: readonly AircraftId[] = ['a320neo', 'b789', 'a359'];
@@ -75,7 +75,7 @@ describe('aircraft data registry', () => {
   });
 });
 
-describe.each(AIRCRAFT_IDS.map((id) => [id] as const))('%s published figures', (id) => {
+describe.each(CIVIL_AIRCRAFT_IDS.map((id) => [id] as const))('%s published figures', (id) => {
   const data = AIRCRAFT_DATA[id];
   const pub = data.published;
   const isJet = JETS.includes(id);
@@ -225,7 +225,7 @@ describe.each(AIRCRAFT_IDS.map((id) => [id] as const))('%s published figures', (
   });
 });
 
-describe.each(AIRCRAFT_IDS.map((id) => [id] as const))('%s flaps and spoilers', (id) => {
+describe.each(CIVIL_AIRCRAFT_IDS.map((id) => [id] as const))('%s flaps and spoilers', (id) => {
   const data = AIRCRAFT_DATA[id];
 
   it('has flap positions strictly increasing from 0 to 1', () => {
@@ -245,7 +245,7 @@ describe.each(AIRCRAFT_IDS.map((id) => [id] as const))('%s flaps and spoilers', 
 
   it('uses the real placard labels', () => {
     const labels = data.flaps.map((f) => f.label);
-    const expected: Record<AircraftId, string[]> = {
+    const expected: Record<CivilAircraftId, string[]> = {
       c172s: ['UP', '10°', '20°', 'FULL'],
       da62: ['UP', 'T/O', 'LDG'],
       a320neo: ['0', '1', '1+F', '2', '3', 'FULL'],
@@ -261,7 +261,7 @@ describe.each(AIRCRAFT_IDS.map((id) => [id] as const))('%s flaps and spoilers', 
   });
 });
 
-describe.each(AIRCRAFT_IDS.map((id) => [id] as const))('%s geometry', (id) => {
+describe.each(CIVIL_AIRCRAFT_IDS.map((id) => [id] as const))('%s geometry', (id) => {
   const data = AIRCRAFT_DATA[id];
   const dims = AIRCRAFT_DIMENSIONS[id];
   const { geometry } = data;

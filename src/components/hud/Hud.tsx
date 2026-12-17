@@ -20,9 +20,10 @@ import { useTelemetry } from './useTelemetry';
 import styles from './hud.module.css';
 
 /**
- * The flight HUD: indicated airspeed with ground speed (and Mach on jets), altitude above mean
- * sea level and above the ground, heading, vertical speed, throttle, flaps, gear, brakes and
- * spoilers, all in the player's units; stall, overspeed and ground-proximity warnings (red
+ * The flight HUD: indicated airspeed with ground speed (and Mach on jets; load factor and angle
+ * of attack on fighters), altitude above mean sea level and above the ground, heading, vertical
+ * speed, throttle (with the MIL detent and the afterburner on fighters), flaps, gear, brakes and
+ * spoilers / speedbrake, all in the player's units; stall, over-g, overspeed and ground-proximity warnings (red
  * octagon for danger, amber triangle for caution, always with words); the current place name
  * (slot, see ./slots.ts); pause, spawn and crash overlays; an optional debug readout.
  *
@@ -66,6 +67,8 @@ export function Hud() {
       data-testid="hud"
       data-view={view}
       data-aircraft={aircraftId}
+      // The fighters' airspeed card is two rows taller (G, alpha); narrow layouts move the place name under it.
+      data-speed-card={flying && model.gLoad !== null ? 'tall' : undefined}
       // The right-hand panel that is open (the altitude readout moves aside for it; hud.module.css).
       data-right-panel={overlayOpen ? undefined : environmentPanelOpen ? 'environment' : roomPanelOpen ? 'rooms' : undefined}
     >
@@ -121,6 +124,16 @@ function Readouts({ model }: { model: HudModel }) {
             {model.mach}
           </span>
         ) : null}
+        {model.gLoad !== null ? (
+          <span className={styles.secondary} data-testid="hud-g">
+            {model.gLoad}
+          </span>
+        ) : null}
+        {model.aoa !== null ? (
+          <span className={styles.secondary} data-testid="hud-aoa">
+            {model.aoa}
+          </span>
+        ) : null}
       </section>
 
       <section className={`${styles.panel} ${styles.heading}`} aria-label="Heading" data-testid="hud-heading">
@@ -149,13 +162,30 @@ function Readouts({ model }: { model: HudModel }) {
           <span className={styles.label}>THR</span>
           <span className={styles.throttleTrack} aria-hidden="true">
             <span className={styles.throttleFill} style={{ transform: `scaleX(${model.throttlePercent / 100})` }} />
+            {model.throttleDetentPercent !== null ? (
+              <span className={styles.throttleAb} style={{ left: `${model.throttleDetentPercent}%` }} />
+            ) : null}
           </span>
-          <span className={styles.systemValue}>{model.throttle}</span>
+          <span className={styles.systemValue} data-testid="hud-throttle-value">
+            {model.throttle}
+          </span>
         </div>
+        {model.afterburner === 'lit' || model.afterburner === 'lighting' ? (
+          <div className={styles.system} data-testid="hud-ab" data-state={model.afterburner}>
+            <span className={`${styles.systemValue} ${toneClass(model.afterburner === 'lit' ? 'warn' : 'dim')}`}>
+              {model.afterburner === 'lit' ? 'AB' : 'AB…'}
+            </span>
+          </div>
+        ) : null}
+        {model.chute ? (
+          <div className={styles.system} data-testid="hud-chute">
+            <span className={`${styles.systemValue} ${toneClass('warn')}`}>CHUTE</span>
+          </div>
+        ) : null}
         <SystemFlag label="FLAPS" flag={model.flaps} testId="hud-flaps" />
         <SystemFlag label="GEAR" flag={model.gear} testId="hud-gear" />
         <SystemFlag label="BRAKES" flag={model.brakes} testId="hud-brakes" />
-        {model.spoilers !== null ? <SystemFlag label="SPLR" flag={model.spoilers} testId="hud-spoilers" /> : null}
+        {model.spoilers !== null ? <SystemFlag label={model.spoilerLabel} flag={model.spoilers} testId="hud-spoilers" /> : null}
       </section>
     </>
   );

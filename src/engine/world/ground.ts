@@ -37,6 +37,8 @@ const MAX_PLANE_SLOPE = 1.2;
 
 export class GroundProbe {
   private readonly sources: CollisionSource[] = [];
+  /** The unit ray direction handed to the sources (queries are synchronous; none keeps it). */
+  private readonly direction: Vec3 = [0, 0, 0];
 
   /** @param terrain the base source; where it is unknown, everything is unknown. */
   constructor(private readonly terrain: CollisionSource) {}
@@ -58,8 +60,9 @@ export class GroundProbe {
    */
   sampleHeight(latRad: number, lonRad: number, maxHeightM: number = Number.POSITIVE_INFINITY): number | undefined {
     const terrain = this.terrain.heightAt(latRad, lonRad);
-    if (terrain === undefined) {
-      return undefined;
+    if (terrain === undefined || maxHeightM === Number.NEGATIVE_INFINITY) {
+      // With no height allowed only the terrain (the base surface) can answer.
+      return terrain;
     }
     let best = terrain;
     for (let i = 0; i < this.sources.length; i += 1) {
@@ -132,7 +135,10 @@ export class GroundProbe {
     if (!(length > 0) || !Number.isFinite(length) || !(maxDistM >= 0)) {
       return null;
     }
-    const direction: Vec3 = [dirEcef[0] / length, dirEcef[1] / length, dirEcef[2] / length];
+    const direction = this.direction;
+    direction[0] = dirEcef[0] / length;
+    direction[1] = dirEcef[1] / length;
+    direction[2] = dirEcef[2] / length;
 
     let best = includeTerrain ? this.terrain.raycast(originEcef, direction, maxDistM) : null;
     for (let i = 0; i < this.sources.length; i += 1) {
@@ -150,6 +156,30 @@ export class GroundProbe {
       }
     }
     return best;
+  }
+
+  /**
+   * Broadphase over the pluggable sources (buildings, landmarks, fixture solids; not the
+   * terrain): false only when none of them has a solid within `radiusM` of a point, so no ray
+   * that stays inside that sphere can hit anything but terrain. A source without a broadphase
+   * counts as "maybe".
+   */
+  solidsNear(centreEcef: Vec3, radiusM: number): boolean {
+    for (let i = 0; i < this.sources.length; i += 1) {
+      const source = this.sources[i];
+      if (source.mayHitSphere === undefined) {
+        return true;
+      }
+      try {
+        if (source.mayHitSphere(centreEcef, radiusM)) {
+          return true;
+        }
+      } catch (error) {
+        this.dropFaultySource(source, error);
+        i -= 1;
+      }
+    }
+    return false;
   }
 
   /**

@@ -8,9 +8,11 @@ import { describe, expect, it } from 'vitest';
 import {
   AIRCRAFT,
   AIRCRAFT_IDS,
+  CIVIL_AIRCRAFT_IDS,
   cleanStallCasMs,
   createFlightModel,
   cruiseSafeSpeedMs,
+  isFighterId,
   isaAtmosphere,
   levelTrim,
   tasFromCas,
@@ -22,6 +24,7 @@ import {
   type HandlingMode,
   type Telemetry,
 } from '@/sim';
+import { scheduledLimitG } from '@/sim/fighter/fcs';
 import { geodesicInverse } from '@/lib/geo/geodesic';
 import { DEG, DT, FT, KT, altitudeHoldStick, clamp, controls, env, fly, groundPlane, headingDelta, isJet, modelOf } from './helpers';
 import { CALM, GEOID, flyStallRecovery } from './measure';
@@ -42,7 +45,7 @@ function cruising(id: AircraftId, altM = 3000, environment: Environment = CALM) 
 // (8) Stall recovery
 // =================================================================================================
 
-describe.each(AIRCRAFT_IDS)('%s stall recovery (realistic mode)', (id) => {
+describe.each(CIVIL_AIRCRAFT_IDS)('%s stall recovery (realistic mode)', (id) => {
   const jet = isJet(id);
 
   it('recovers with the standard technique: nose down, full power, wings level, ease out of the dive', () => {
@@ -479,6 +482,22 @@ interface RandomFlight {
   inverted: boolean;
   resets: number;
   stalls: number;
+  /**
+   * Fly-by-wire fighters (0 for the civil types): separate engagements of the flight-control
+   * limiter at a limit. One engagement is a stretch in which the FCS reports that it is cutting the
+   * pilot's command (Telemetry.limiterActive, the FCS's own flag; gaps under 1 s do not split it),
+   * counted when at some sample in it the angle of attack is within 1 deg of the FCS's AoA limit or
+   * the load factor within 0.2 g of its g limits (JETS.md tolerances).
+   */
+  limiterEngagements: number;
+}
+
+/** The g and angle-of-attack limits a fighter's FCS holds the stick to (its own parameters), or null. */
+function fcsLimits(id: AircraftId, massKg: number): { gPos: number; gNeg: number; aoaDeg: number } | null {
+  const fighter = paramsOf(id).fighter;
+  if (fighter === undefined) return null;
+  const c = fighter.control;
+  return { gPos: scheduledLimitG(c.gLimitPos, c.gSchedule, massKg, AIRCRAFT[id].published.mtowKg), gNeg: c.gLimitNeg, aoaDeg: c.aoaLimiter.limitDeg };
 }
 
 /**
@@ -500,7 +519,10 @@ function randomFlight(id: AircraftId, mode: HandlingMode, seed: number, withGrou
   const levers = spawn();
   const input: ControlInput = controls({ throttle: levers.throttle, gearDown: levers.gearDown });
   const t: Telemetry = model.telemetry(environment);
-  const result: RandomFlight = { trace: [], finite: true, maxQuatError: 0, maxBankDeg: 0, maxPitchDeg: -90, minPitchDeg: 90, inverted: false, resets: 0, stalls: 0 };
+  const result: RandomFlight = { trace: [], finite: true, maxQuatError: 0, maxBankDeg: 0, maxPitchDeg: -90, minPitchDeg: 90, inverted: false, resets: 0, stalls: 0, limiterEngagements: 0 };
+  const limits = fcsLimits(id, model.state.massKg);
+  let limiterLastSeen = -Infinity;
+  let engagementCounted = false;
   const s = model.state;
   const record = () => {
     result.trace.push(...s.pos, ...s.vel, ...s.quat, ...s.omega, s.elevator, s.aileron, s.rudder, s.pitchTrim, s.enginePower, s.flapPos, s.gearPos, s.time);
@@ -545,6 +567,17 @@ function randomFlight(id: AircraftId, mode: HandlingMode, seed: number, withGrou
       result.maxPitchDeg = Math.max(result.maxPitchDeg, t.pitchDeg);
       result.minPitchDeg = Math.min(result.minPitchDeg, t.pitchDeg);
       if (Math.abs(t.rollDeg) > 150) result.inverted = true;
+      // Read at these samples only: telemetry() refreshes the airspeed the gust filter uses, so
+      // reading it more often would change the flight under test.
+      if (limits !== null && t.limiterActive === true) {
+        if (i - limiterLastSeen > 1 / DT) engagementCounted = false;
+        limiterLastSeen = i;
+        const atLimit = t.alphaDeg >= limits.aoaDeg - 1 || t.gLoad >= limits.gPos - 0.2 || t.gLoad <= limits.gNeg + 0.2;
+        if (atLimit && !engagementCounted) {
+          engagementCounted = true;
+          result.limiterEngagements++;
+        }
+      }
     }
     if (i % 1000 === 999) record();
   }
@@ -553,17 +586,33 @@ function randomFlight(id: AircraftId, mode: HandlingMode, seed: number, withGrou
 }
 
 describe.each(AIRCRAFT_IDS)('%s numerical robustness', (id) => {
-  it('survives 10 simulated minutes of random full-deflection inputs in realistic mode (aerobatic attitudes, stalls, spins) with every number finite, bit-for-bit reproducibly', () => {
+  const fighter = isFighterId(id);
+  const coverage = fighter ? 'aerobatic attitudes, the g and AoA limiters engaged' : 'aerobatic attitudes, stalls, spins';
+  it(`survives 10 simulated minutes of random full-deflection inputs in realistic mode (${coverage}) with every number finite, bit-for-bit reproducibly`, () => {
     const first = randomFlight(id, 'realistic', 20261214, false);
     expect(first.finite).toBe(true);
     expect(first.trace.every(Number.isFinite)).toBe(true);
     expect(first.maxQuatError).toBeLessThan(1e-9);
-    // The sequence really was aerobatic: beyond knife edge, inverted, steep both ways, stalled repeatedly.
-    expect(first.maxBankDeg).toBeGreaterThan(120);
-    expect(first.inverted).toBe(true);
-    expect(first.maxPitchDeg).toBeGreaterThan(35);
-    expect(first.minPitchDeg).toBeLessThan(-35);
-    expect(first.stalls).toBeGreaterThan(3);
+    if (!fighter) {
+      // The sequence really was aerobatic: beyond knife edge, inverted, steep both ways, stalled repeatedly.
+      expect(first.maxBankDeg).toBeGreaterThan(120);
+      expect(first.inverted).toBe(true);
+      expect(first.maxPitchDeg).toBeGreaterThan(35);
+      expect(first.minPitchDeg).toBeLessThan(-35);
+      expect(first.stalls).toBeGreaterThan(3);
+    } else {
+      // The same envelope coverage for a fly-by-wire fighter: beyond knife edge, inverted, steep
+      // (the random pilot's fighter flights are dominated by dives), and the limiters reached
+      // repeatedly. A carefree AoA limiter sits below the lift peak, so those types cannot stall
+      // under it; the Su-27's limiting system is not carefree (its AoA limit is near the lift peak,
+      // and with the gear lever down it only pushes back on the stick), so it must stall as well.
+      expect(first.maxBankDeg).toBeGreaterThan(120);
+      expect(first.inverted).toBe(true);
+      expect(first.minPitchDeg).toBeLessThan(-35);
+      expect(Math.max(first.maxPitchDeg, -first.minPitchDeg)).toBeGreaterThan(35);
+      expect(first.limiterEngagements).toBeGreaterThan(3);
+      if (id === 'su27') expect(first.stalls).toBeGreaterThan(3);
+    }
     // Same inputs, same result, to the last bit.
     const second = randomFlight(id, 'realistic', 20261214, false);
     expect(second.trace).toEqual(first.trace);

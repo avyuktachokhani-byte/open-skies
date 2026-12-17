@@ -125,6 +125,46 @@ export class TileCollision {
   }
 
   /**
+   * Broadphase in the frame: false when no prism's bounding box comes within r of the frame point
+   * (x, y, z), so nothing inside that sphere can hit a prism. Visits only the grid cells the
+   * sphere's square covers.
+   */
+  mayHitSphereLocal(x: number, y: number, z: number, r: number): boolean {
+    const { grid, boxes, bottoms, tops } = this.data;
+    if (this.data.prismCount === 0) {
+      return false;
+    }
+    if (x + r < grid.minX || x - r > this.maxX || y + r < grid.minY || y - r > this.maxY || z + r < this.zMin || z - r > this.zMax) {
+      return false;
+    }
+    const size = grid.cellSize;
+    const col0 = Math.max(0, Math.floor((x - r - grid.minX) / size));
+    const col1 = Math.min(grid.cols - 1, Math.floor((x + r - grid.minX) / size));
+    const row0 = Math.max(0, Math.floor((y - r - grid.minY) / size));
+    const row1 = Math.min(grid.rows - 1, Math.floor((y + r - grid.minY) / size));
+    for (let row = row0; row <= row1; row += 1) {
+      for (let col = col0; col <= col1; col += 1) {
+        const cell = row * grid.cols + col;
+        for (let k = grid.cellStart[cell]; k < grid.cellStart[cell + 1]; k += 1) {
+          const p = grid.items[k];
+          const correction = this.curvature[p];
+          if (
+            x + r >= boxes[p * 4] &&
+            x - r <= boxes[p * 4 + 2] &&
+            y + r >= boxes[p * 4 + 1] &&
+            y - r <= boxes[p * 4 + 3] &&
+            z + r >= bottoms[p] - correction &&
+            z - r <= tops[p] - correction
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
    * Nearest distance along a frame ray at which it enters a prism, within [0, maxT]; null when
    * none. The direction need not be a unit vector: t is in units of its length.
    */
@@ -315,6 +355,26 @@ export class BuildingsCollisionSource implements CollisionSource {
     }
     frameEastNorth(tile.frame, latRad, lonRad, this.scratch);
     return tile.heightAtLocal(this.scratch.x, this.scratch.y, maxHeightM);
+  }
+
+  mayHitSphere(centreEcef: Vec3, radiusM: number): boolean {
+    for (const tile of this.tiles.values()) {
+      const cx = centreEcef[0] - tile.centre[0];
+      const cy = centreEcef[1] - tile.centre[1];
+      const cz = centreEcef[2] - tile.centre[2];
+      const reach = tile.radius + radiusM;
+      if (cx * cx + cy * cy + cz * cz > reach * reach) {
+        continue;
+      }
+      const m = tile.frame.enu;
+      const rx = centreEcef[0] - tile.frame.origin[0];
+      const ry = centreEcef[1] - tile.frame.origin[1];
+      const rz = centreEcef[2] - tile.frame.origin[2];
+      if (tile.mayHitSphereLocal(m[0] * rx + m[1] * ry + m[2] * rz, m[3] * rx + m[4] * ry + m[5] * rz, m[6] * rx + m[7] * ry + m[8] * rz, radiusM)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   raycast(originEcef: Vec3, dirEcef: Vec3, maxDistM: number): RaycastHit | null {

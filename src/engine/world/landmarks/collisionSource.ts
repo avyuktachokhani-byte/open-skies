@@ -80,6 +80,16 @@ export class LandmarkCollisionSource implements CollisionSource {
     return best;
   }
 
+  mayHitSphere(centreEcef: Vec3, radiusM: number): boolean {
+    for (const landmark of this.placed.values()) {
+      const { frame, shapes } = landmark;
+      if (Math.hypot(centreEcef[0] - frame.origin[0], centreEcef[1] - frame.origin[1], centreEcef[2] - frame.origin[2]) - shapes.radius <= radiusM) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   raycast(originEcef: Vec3, dirEcef: Vec3, maxDistM: number): RaycastHit | null {
     let best: RaycastHit | null = null;
     for (const landmark of this.placed.values()) {

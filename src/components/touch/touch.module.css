@@ -185,6 +185,40 @@
   touch-action: none;
 }
 
+/* Afterburning types: the afterburner zone above the MIL detent, which is drawn as its lower edge. */
+.throttleAb {
+  --detent: 1;
+
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: calc(var(--handle-h) / 2 + var(--detent) * (100% - var(--handle-h)));
+  border-bottom: 2px solid rgba(255, 176, 32, 0.95);
+  background: rgba(255, 176, 32, 0.16);
+}
+
+.throttleAbLabel,
+.throttleMilLabel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(255, 196, 92, 0.95);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+.throttleAbLabel {
+  top: 3px;
+}
+
+.throttleMilLabel {
+  bottom: 2px;
+}
+
 /* The filled part of the track, up to the handle's centre. */
 .throttleFill {
   position: absolute;
@@ -218,6 +252,10 @@
   content: '%';
   margin-left: 1px;
   font-size: 9px;
+}
+
+.throttleHandle[data-unit='none']::after {
+  content: none;
 }
 
 .throttleLabel {

@@ -15,7 +15,7 @@ export * from './types';
 export * from './atmosphere';
 export { AIRCRAFT } from './aircraft';
 export { RigidBodyFlightModel, type FlightModelOptions, type TrimRequest, type TrimResult } from './flightModel';
-export { cleanStallCasMs, cruiseSafeSpeedMs, levelTrim, type LevelTrimOptions } from './performance';
+export { cleanStallCasMs, cruiseSafeSpeedMs, levelTrim, throttleDetent, type LevelTrimOptions } from './performance';
 export type { FlightModelParams } from './modelParams';
 
 /** Create the flight model of a type. `options.massKg` overrides the default mass. */

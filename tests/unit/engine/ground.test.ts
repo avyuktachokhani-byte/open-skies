@@ -69,6 +69,23 @@ describe('GroundProbe with fake sources', () => {
     expect(probe.sampleHeight(LAT, LON, 120)).toBeCloseTo(100, 9);
     // Terrain is the floor of the world: it is returned even when it is above maxHeightM.
     expect(probe.sampleHeight(LAT, LON, 50)).toBeCloseTo(100, 9);
+    // With no height allowed it is the terrain alone, and the other sources are not asked.
+    const asked = vi.fn(() => 500);
+    probe.addSource({ name: 'tower', heightAt: asked, raycast: () => null });
+    expect(probe.sampleHeight(LAT, LON, Number.NEGATIVE_INFINITY)).toBeCloseTo(100, 9);
+    expect(asked).not.toHaveBeenCalled();
+    expect(probe.sampleHeight(LAT, LON)).toBe(500);
+  });
+
+  it('solidsNear: false only when every source rules the sphere out; a source without a broadphase is a maybe', () => {
+    const probe = new GroundProbe(slopeTerrain());
+    expect(probe.solidsNear([0, 0, 0], 10)).toBe(false);
+    const near = vi.fn((_centre: Vec3, radiusM: number) => radiusM > 50);
+    probe.addSource({ ...deck('roof', 130), mayHitSphere: near });
+    expect(probe.solidsNear([0, 0, 0], 10)).toBe(false);
+    expect(probe.solidsNear([0, 0, 0], 60)).toBe(true);
+    probe.addSource(deck('bridge', 160));
+    expect(probe.solidsNear([0, 0, 0], 10)).toBe(true);
   });
 
   it('is unknown wherever the terrain is unknown, even under a building', () => {
@@ -209,6 +226,18 @@ describe('GroundProbe over the fixture world', () => {
     expect(plane!.height).toBeCloseTo(150, 0);
     expect(plane!.slopeEast).toBeCloseTo(-0.785, 1);
     expect(plane!.slopeNorth).toBeCloseTo(0, 1);
+  });
+
+  it('solidsNear finds the fixture building and nothing in open country', async () => {
+    const probe = await fixtureProbe();
+    const at = (east: number, north: number, heightM: number) => {
+      const point = fixturePoint(east, north);
+      return geodeticToEcef(point.latRad, point.lonRad, heightM, [0, 0, 0]);
+    };
+    // The fixture building, 40 m tall, stands at 800 m east; open country 3 km south of the arch.
+    expect(probe.solidsNear(at(800, 0, 50), 30)).toBe(true);
+    expect(probe.solidsNear(at(800, 0, 400), 30)).toBe(false);
+    expect(probe.solidsNear(at(-2000, -3000, 100), 30)).toBe(false);
   });
 
   it('raycasts name what was hit', async () => {

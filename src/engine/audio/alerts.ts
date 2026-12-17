@@ -1,7 +1,8 @@
 /**
  * Warning sounds: the stall warning of each type (Cessna reed horn, Diamond electric horn,
- * Airbus "cricket", Boeing stick shaker), the GPWS "whoop whoop", the terrain caution tone and
- * the gear horn, all synthesised. Spoken callouts ("PULL UP") use the browser's speech
+ * Airbus "cricket", Boeing stick shaker, the fighters' warbling low-speed tone), the GPWS
+ * "whoop whoop", the terrain caution tone, the gear horn and the fighters' over-g beeper and
+ * overspeed two-tone, all synthesised. Spoken callouts ("PULL UP") use the browser's speech
  * synthesis where it exists; the tones never depend on it.
  *
  * One alert sounds at a time (the caller picks it by priority). Its nodes are built when it
@@ -149,6 +150,44 @@ function build(context: BaseAudioContext, noise: AudioBuffer, id: AlertSoundId):
           tone.frequency.setValueAtTime(1_046, t0);
           tone.frequency.setValueAtTime(784, t0 + 0.22);
           on(gate.gain, 0.35, t0, t0 + 0.44);
+        },
+      };
+    }
+    case 'warble': {
+      // Fighter low-speed / angle-of-attack warning: a tone warbling between two pitches.
+      const shape = filter(context, 'lowpass', 2_600, 0.7);
+      const tone = oscillator(context, 'square', 800);
+      const lfo = oscillator(context, 'square', 6);
+      const depth = gain(context, 200);
+      lfo.connect(depth).connect(tone.frequency);
+      tone.connect(shape).connect(gate);
+      nodes.push(shape, tone, lfo, depth);
+      return steady(0.2);
+    }
+    case 'over-g-beeper': {
+      // Over-g: fast high beeps.
+      const shape = filter(context, 'lowpass', 3_200, 0.7);
+      const tone = oscillator(context, 'square', 1_400);
+      tone.connect(shape);
+      chopped(context, shape, 8, gate, nodes);
+      nodes.push(shape, tone);
+      return steady(0.2);
+    }
+    case 'overspeed-tone': {
+      // Overspeed: a high / low two-tone, steady while the limit is exceeded.
+      const shape = filter(context, 'lowpass', 3_000, 0.7);
+      const tone = oscillator(context, 'triangle', 1_200);
+      tone.connect(shape).connect(gate);
+      nodes.push(shape, tone);
+      return {
+        nodes,
+        gate,
+        periodS: 0.5,
+        level: 0.3,
+        cycle: (t0) => {
+          tone.frequency.setValueAtTime(1_250, t0);
+          tone.frequency.setValueAtTime(950, t0 + 0.25);
+          on(gate.gain, 0.3, t0, t0 + 0.5);
         },
       };
     }

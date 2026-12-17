@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { AIRCRAFT_IDS } from '@/sim/types';
 import {
   type ClientMessage,
   decodeClient,
@@ -272,7 +273,7 @@ describe('invalid client messages are rejected with a stable code', () => {
       [4, 91],
       [5, -181],
       [6, SPEED_MAX_MS + 1],
-      [9, 5],
+      [9, AIRCRAFT_IDS.length],
       [9, 1.5],
       [9, -1],
       [10, 1.01],
@@ -289,14 +290,14 @@ describe('invalid client messages are rejected with a stable code', () => {
     }
   });
 
-  it('a velocity vector longer than 400 m/s although each component is within range', () => {
+  it('a velocity vector longer than SPEED_MAX_MS although each component is within range', () => {
     const wire: number[] = [...stateToWire(STATE)];
-    wire[6] = 300;
-    wire[7] = 300;
+    wire[6] = 700;
+    wire[7] = 700;
     wire[8] = 0;
     expect(bad(JSON.stringify({ t: 's', s: wire }))).toBe('bad-message');
-    wire[6] = 240;
-    wire[7] = 320;
+    wire[6] = 540;
+    wire[7] = 720;
     expect(decodeClient(JSON.stringify({ t: 's', s: wire })).ok).toBe(true);
   });
 

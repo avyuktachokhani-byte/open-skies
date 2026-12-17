@@ -86,7 +86,8 @@ export function CreditsDialog({ active }: { active: boolean }) {
 
         <Section id="about">
           <p className={styles.lead}>
-            Open Skies is a flight simulator in the browser: five real aircraft with their published performance, flown
+            Open Skies is a flight simulator in the browser: ten real aircraft, five civil types and five fighter jets,
+            with their published performance, flown
             anywhere on Earth over real terrain, satellite imagery and OpenStreetMap buildings, alone or with friends.
             The world is assembled from open data that needs no keys or accounts; the aircraft, their cockpits and the
             landmark models are our own work. Everything below is what it is made from, with each licence.

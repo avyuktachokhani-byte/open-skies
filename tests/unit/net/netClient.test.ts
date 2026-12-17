@@ -10,6 +10,7 @@ import {
   type GotoMessage,
   type PlayerState,
   PROTOCOL_VERSION,
+  SPEED_MAX_MS,
   STATE_HZ,
 } from '@/shared/protocol';
 import { HubNetwork, type ScriptedConnection, ScriptedServer } from './fakeNet';
@@ -288,11 +289,11 @@ describe('NetClient: sending', () => {
     const client = new NetClient({ createSocket: server.createSocket, random: () => RANDOM });
     client.connect({ url: 'ws://x', nick: 'Ace', aircraft: 'c172s', room: ROOM });
     await vi.advanceTimersByTimeAsync(0);
-    expect(client.sendState(state({ lat: Number.NaN, lon: 190, heading: -90, vn: 900, alt: 99_999, gear: 3 }))).toBe(true);
+    expect(client.sendState(state({ lat: Number.NaN, lon: 190, heading: -90, vn: 2_000, alt: 99_999, gear: 3 }))).toBe(true);
     await vi.advanceTimersByTimeAsync(0);
     const sent = server.last.of('state')[0].state;
     expect(sent).toMatchObject({ lat: 0, lon: -170, heading: 270, alt: 30_000, gear: 1 });
-    expect(Math.hypot(sent.vn, sent.ve, sent.vd)).toBeLessThanOrEqual(400);
+    expect(Math.hypot(sent.vn, sent.ve, sent.vd)).toBeLessThanOrEqual(SPEED_MAX_MS);
     client.leave();
   });
 

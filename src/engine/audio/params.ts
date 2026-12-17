@@ -9,11 +9,16 @@
  *   - Turbofan: fan blade-pass tone = N1 rpm / 60 * fan blades (the "whine" of an approach), plus
  *     "buzz-saw" multiple pure tones at shaft-rate harmonics once the fan tips go supersonic
  *     (high N1, take-off and climb), over broadband jet-mixing "roar".
- * Telemetry.engineRpm is the propeller rpm for pistons and N1 percent for turbofans.
+ *   - Afterburning turbofan (fighters): compressor whine from the low-pressure spool, a much
+ *     louder and lower jet roar (low bypass ratio, hot fast exhaust) and, with the afterburner
+ *     lit, a deep reheat roar with crackle whose level follows the afterburner fraction, plus a
+ *     thump when it lights.
+ * Telemetry.engineRpm is the propeller rpm for pistons, N1 percent for turbofans and core RPM
+ * percent for afterburning turbofans.
  */
 import type { AircraftId } from '@/sim/types';
 
-export type EngineSoundKind = 'piston' | 'diesel' | 'turbofan';
+export type EngineSoundKind = 'piston' | 'diesel' | 'turbofan' | 'afterburning-turbofan';
 
 export interface PistonSoundProfile {
   kind: 'piston' | 'diesel';
@@ -38,7 +43,18 @@ export interface TurbofanSoundProfile {
   source: string;
 }
 
-export type EngineSoundProfile = PistonSoundProfile | TurbofanSoundProfile;
+export interface AfterburningSoundProfile {
+  kind: 'afterburning-turbofan';
+  engines: number;
+  /** Blades of the first fan stage (its blade-pass tone is the whine). */
+  fanBlades: number;
+  /** Low-pressure spool rpm at 100 % core speed (the fan tone scales with the reported core RPM). */
+  fanRpmAt100: number;
+  detuneCents: number;
+  source: string;
+}
+
+export type EngineSoundProfile = PistonSoundProfile | TurbofanSoundProfile | AfterburningSoundProfile;
 
 export const ENGINE_SOUND_PROFILES: Record<AircraftId, EngineSoundProfile> = {
   c172s: {
@@ -83,6 +99,49 @@ export const ENGINE_SOUND_PROFILES: Record<AircraftId, EngineSoundProfile> = {
     detuneCents: 5,
     source: 'Rolls-Royce Trent XWB-84: 22 titanium fan blades; LP spool 100 % about 2 700 rpm.',
   },
+  // Fighters: the engine counts and models are published (aircraft data); fan blade counts and
+  // spool speeds are not, in any source we reached, so these are ESTIMATES in the usual range of
+  // military low-bypass fans (first stage 20-40 blades, LP spool 7 000-14 000 rpm).
+  f16c: {
+    kind: 'afterburning-turbofan',
+    engines: 1,
+    fanBlades: 30,
+    fanRpmAt100: 7_900,
+    detuneCents: 0,
+    source: 'GE F110-GE-129, one engine (published); 3-stage fan, blade count and LP speed ESTIMATES.',
+  },
+  fa18e: {
+    kind: 'afterburning-turbofan',
+    engines: 2,
+    fanBlades: 26,
+    fanRpmAt100: 12_000,
+    detuneCents: 7,
+    source: 'GE F414-GE-400, two engines (published); 3-stage fan, blade count and LP speed ESTIMATES.',
+  },
+  f35a: {
+    kind: 'afterburning-turbofan',
+    engines: 1,
+    fanBlades: 28,
+    fanRpmAt100: 10_000,
+    detuneCents: 0,
+    source: 'Pratt & Whitney F135-PW-100, one engine (published); 3-stage fan, blade count and LP speed ESTIMATES.',
+  },
+  typhoon: {
+    kind: 'afterburning-turbofan',
+    engines: 2,
+    fanBlades: 24,
+    fanRpmAt100: 11_000,
+    detuneCents: 7,
+    source: 'Eurojet EJ200, two engines (published); 3-stage fan, blade count and LP speed ESTIMATES.',
+  },
+  su27: {
+    kind: 'afterburning-turbofan',
+    engines: 2,
+    fanBlades: 34,
+    fanRpmAt100: 9_000,
+    detuneCents: 8,
+    source: 'Saturn AL-31F, two engines (published); 4-stage fan, blade count and LP speed ESTIMATES.',
+  },
 };
 
 /** Live inputs the sound depends on (a subset of the flight telemetry). */
@@ -99,6 +158,9 @@ export interface SoundInputs {
   running: boolean;
   /** 'cockpit' muffles the engine of an airliner (the engines are far behind and outside). */
   view: 'external' | 'cockpit';
+  /** Afterburning turbofans: afterburner state and its share of the thrust range 0..1. */
+  afterburner?: 'off' | 'lighting' | 'lit';
+  afterburnerFraction?: number;
 }
 
 export interface PistonVoiceParams {
@@ -133,7 +195,22 @@ export interface TurbofanVoiceParams {
   rumbleGain: number;
 }
 
-export type EngineVoiceParams = PistonVoiceParams | TurbofanVoiceParams;
+export interface AfterburningVoiceParams {
+  kind: 'afterburning-turbofan';
+  /** Fan blade-pass whine, Hz, and its level. */
+  fanHz: number;
+  fanGain: number;
+  /** Dry jet roar level and its low-pass cut-off. */
+  roarGain: number;
+  roarCutoffHz: number;
+  rumbleGain: number;
+  /** Reheat roar (lit afterburner): level, low-pass cut-off, and the crackle on top. */
+  abGain: number;
+  abCutoffHz: number;
+  crackleGain: number;
+}
+
+export type EngineVoiceParams = PistonVoiceParams | TurbofanVoiceParams | AfterburningVoiceParams;
 
 const clamp01 = (value: number) => (value < 0 ? 0 : value > 1 ? 1 : value);
 
@@ -161,6 +238,26 @@ export function engineVoiceParams(profile: EngineSoundProfile, input: SoundInput
     return null;
   }
   const power = clamp01(input.enginePower);
+  if (profile.kind === 'afterburning-turbofan') {
+    const rpm = clamp01(input.engineRpm / 100);
+    const cockpit = input.view === 'cockpit';
+    // Core speed idles near 65-70 %: the dry roar grows steeply towards MIL.
+    const dry = clamp01((input.engineRpm - 55) / 45);
+    const lit = input.afterburner === 'lit';
+    const ab = lit ? clamp01(input.afterburnerFraction ?? 0) : 0;
+    const abLevel = lit ? 0.35 + 0.65 * ab : 0;
+    return {
+      kind: 'afterburning-turbofan',
+      fanHz: ((rpm * profile.fanRpmAt100) / 60) * profile.fanBlades,
+      fanGain: (cockpit ? 0.05 : 0.22) * (0.3 + 0.7 * rpm),
+      roarGain: (cockpit ? 0.3 : 0.75) * (0.12 + 0.88 * dry ** 2),
+      roarCutoffHz: 350 + 1_900 * dry ** 2,
+      rumbleGain: 0.25 + 0.55 * power,
+      abGain: (cockpit ? 0.45 : 0.95) * abLevel,
+      abCutoffHz: 450 + 900 * ab,
+      crackleGain: (cockpit ? 0.08 : 0.3) * abLevel,
+    };
+  }
   if (profile.kind === 'turbofan') {
     const n1 = input.engineRpm;
     const n1Fraction = clamp01(n1 / 100);
@@ -247,13 +344,16 @@ export function isAudible(levels: AudioLevels, paused: boolean, hidden: boolean)
   return !levels.muted && !paused && !hidden && levels.master > 0;
 }
 
-export type WarningId = 'pull-up' | 'terrain' | 'obstacle' | 'stall' | 'gear';
+export type WarningId = 'pull-up' | 'terrain' | 'obstacle' | 'stall' | 'over-g' | 'overspeed' | 'gear';
 
 /** Highest priority first: the one alert that sounds when several apply (as in real warning systems). */
-export const WARNING_PRIORITY: readonly WarningId[] = ['pull-up', 'terrain', 'obstacle', 'stall', 'gear'];
+export const WARNING_PRIORITY: readonly WarningId[] = ['pull-up', 'terrain', 'obstacle', 'stall', 'over-g', 'overspeed', 'gear'];
 
-/** How each type announces a stall: a reed horn (Cessna), an electric horn, Airbus's "cricket" + voice, Boeing's stick shaker. */
-export type StallAlertStyle = 'reed-horn' | 'electric-horn' | 'cricket' | 'stick-shaker';
+/**
+ * How each type announces a stall: a reed horn (Cessna), an electric horn, Airbus's "cricket" +
+ * voice, Boeing's stick shaker, and the fighters' warbling low-speed / angle-of-attack tone.
+ */
+export type StallAlertStyle = 'reed-horn' | 'electric-horn' | 'cricket' | 'stick-shaker' | 'warble';
 
 export const STALL_ALERT_STYLE: Record<AircraftId, StallAlertStyle> = {
   c172s: 'reed-horn',
@@ -261,6 +361,11 @@ export const STALL_ALERT_STYLE: Record<AircraftId, StallAlertStyle> = {
   a320neo: 'cricket',
   b789: 'stick-shaker',
   a359: 'cricket',
+  f16c: 'warble',
+  fa18e: 'warble',
+  f35a: 'warble',
+  typhoon: 'warble',
+  su27: 'warble',
 };
 
 
@@ -269,6 +374,21 @@ export interface WarningInputs {
   stallWarning: boolean;
   onGround: boolean;
   crashed: boolean;
+  /** Fighters only: load factor beyond the type's limit, and speed beyond its limit. */
+  overG?: boolean;
+  overspeed?: boolean;
+}
+
+/**
+ * How far past a published g limit the load factor must go before the over-g alarm sounds. The
+ * flight control systems hold the limits to +-0.2 g (JETS.md; tests/unit/sim/fighters/glimit.test.ts),
+ * so an ordinary pull to the limiter stays quiet and the alarm means a real pull-through.
+ */
+export const OVER_G_ALARM_MARGIN = 0.3;
+
+/** True when a load factor is beyond a fighter's published limits (the negative one where published) by more than the limiter's tolerance. */
+export function isOverG(gLoad: number, limitPos: number, limitNeg: number | null): boolean {
+  return gLoad > limitPos + OVER_G_ALARM_MARGIN || (limitNeg !== null && gLoad < limitNeg - OVER_G_ALARM_MARGIN);
 }
 
 /** The alert that should be sounding now, or null. */
@@ -283,6 +403,12 @@ export function activeWarning(input: WarningInputs): WarningId | null {
   if (input.stallWarning && !input.onGround) {
     active.add('stall');
   }
+  if (input.overG === true && !input.onGround) {
+    active.add('over-g');
+  }
+  if (input.overspeed === true) {
+    active.add('overspeed');
+  }
   for (const id of WARNING_PRIORITY) {
     if (active.has(id)) {
       return id;
@@ -292,7 +418,7 @@ export function activeWarning(input: WarningInputs): WarningId | null {
 }
 
 /** The sound of each alert: the stall warning of the type, the GPWS "whoop", a terrain caution, the gear horn. */
-export type AlertSoundId = StallAlertStyle | 'whoop' | 'caution' | 'gear-horn';
+export type AlertSoundId = StallAlertStyle | 'whoop' | 'caution' | 'gear-horn' | 'over-g-beeper' | 'overspeed-tone';
 
 export function alertSoundFor(id: AircraftId, warning: WarningId): AlertSoundId {
   switch (warning) {
@@ -302,6 +428,10 @@ export function alertSoundFor(id: AircraftId, warning: WarningId): AlertSoundId 
       return 'whoop';
     case 'gear':
       return 'gear-horn';
+    case 'over-g':
+      return 'over-g-beeper';
+    case 'overspeed':
+      return 'overspeed-tone';
     case 'terrain':
     case 'obstacle':
       return 'caution';
@@ -314,6 +444,8 @@ export const WARNING_CALLOUTS: Record<WarningId, string> = {
   terrain: 'Terrain, terrain',
   obstacle: 'Obstacle, obstacle',
   stall: 'Stall, stall',
+  'over-g': 'Over G, over G',
+  overspeed: 'Overspeed',
   gear: 'Too low, gear',
 };
 
@@ -329,5 +461,7 @@ export function calloutFor(id: AircraftId, warning: WarningId): string | null {
   if (warning === 'gear') {
     return ENGINE_SOUND_PROFILES[id].kind === 'turbofan' ? WARNING_CALLOUTS.gear : null;
   }
+  // Pull-up and terrain everywhere; over-g and overspeed only arise on the fighters, whose voice
+  // warning systems announce them.
   return WARNING_CALLOUTS[warning];
 }

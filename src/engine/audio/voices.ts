@@ -3,7 +3,15 @@
  * Each voice owns its nodes, takes parameters from params.ts every frame, and releases
  * everything in `dispose()`. AudioSystem.ts decides which voices exist and routes them.
  */
-import type { PistonSoundProfile, PistonVoiceParams, TurbofanSoundProfile, TurbofanVoiceParams, NoiseParams } from './params';
+import type {
+  AfterburningSoundProfile,
+  AfterburningVoiceParams,
+  NoiseParams,
+  PistonSoundProfile,
+  PistonVoiceParams,
+  TurbofanSoundProfile,
+  TurbofanVoiceParams,
+} from './params';
 
 /** Time constant of parameter changes, seconds (smooths frame-rate steps into glides). */
 const GLIDE_S = 0.06;
@@ -287,6 +295,172 @@ export class TurbofanVoice implements Voice {
   dispose(): void {
     release(this.nodes);
   }
+}
+
+interface ReheatEngineNodes {
+  fan: OscillatorNode;
+  fanGain: GainNode;
+  roarFilter: BiquadFilterNode;
+  roarGain: GainNode;
+  rumbleGain: GainNode;
+  abFilter: BiquadFilterNode;
+  abGain: GainNode;
+  crackleGain: GainNode;
+  detune: number;
+}
+
+/**
+ * Afterburning turbofans: a thin fan whine over a heavy, low jet roar and rumble; with the
+ * afterburner lit, a deep reheat roar and an irregular crackle (noise chopped by two beating
+ * low-frequency oscillators) whose levels follow the afterburner fraction.
+ */
+export class AfterburningVoice implements Voice {
+  readonly id = 'engine:afterburning-turbofan';
+  private readonly engines: ReheatEngineNodes[] = [];
+  private readonly nodes: AudioNode[] = [];
+
+  constructor(
+    private readonly context: BaseAudioContext,
+    destination: AudioNode,
+    noise: AudioBuffer,
+    readonly profile: AfterburningSoundProfile,
+  ) {
+    for (let index = 0; index < profile.engines; index += 1) {
+      const detune = 2 ** ((index * profile.detuneCents) / 1200);
+      const fan = context.createOscillator();
+      fan.type = 'triangle';
+      const fanGain = context.createGain();
+      fanGain.gain.value = 0;
+      fan.connect(fanGain).connect(destination);
+
+      const roarSource = startNoise(context, noise);
+      const roarFilter = context.createBiquadFilter();
+      roarFilter.type = 'lowpass';
+      roarFilter.Q.value = 0.6;
+      const roarGain = context.createGain();
+      roarGain.gain.value = 0;
+      roarSource.connect(roarFilter).connect(roarGain).connect(destination);
+
+      const rumbleSource = startNoise(context, noise);
+      const rumbleFilter = context.createBiquadFilter();
+      rumbleFilter.type = 'lowpass';
+      rumbleFilter.frequency.value = 90;
+      const rumbleGain = context.createGain();
+      rumbleGain.gain.value = 0;
+      rumbleSource.connect(rumbleFilter).connect(rumbleGain).connect(destination);
+
+      const abSource = startNoise(context, noise);
+      const abFilter = context.createBiquadFilter();
+      abFilter.type = 'lowpass';
+      abFilter.Q.value = 0.9;
+      const abGain = context.createGain();
+      abGain.gain.value = 0;
+      abSource.connect(abFilter).connect(abGain).connect(destination);
+
+      // Crackle: high-passed noise gated by two square waves beating against each other.
+      const crackleSource = startNoise(context, noise);
+      const crackleFilter = context.createBiquadFilter();
+      crackleFilter.type = 'highpass';
+      crackleFilter.frequency.value = 1_400;
+      const chop = context.createGain();
+      chop.gain.value = 0;
+      const lfoA = context.createOscillator();
+      lfoA.type = 'square';
+      lfoA.frequency.value = 11 + index * 1.7;
+      const lfoB = context.createOscillator();
+      lfoB.type = 'square';
+      lfoB.frequency.value = 17.3 + index * 2.3;
+      const depthA = context.createGain();
+      depthA.gain.value = 0.5;
+      const depthB = context.createGain();
+      depthB.gain.value = 0.5;
+      lfoA.connect(depthA).connect(chop.gain);
+      lfoB.connect(depthB).connect(chop.gain);
+      const crackleGain = context.createGain();
+      crackleGain.gain.value = 0;
+      crackleSource.connect(crackleFilter).connect(chop).connect(crackleGain).connect(destination);
+
+      fan.start();
+      lfoA.start();
+      lfoB.start();
+      this.engines.push({ fan, fanGain, roarFilter, roarGain, rumbleGain, abFilter, abGain, crackleGain, detune });
+      this.nodes.push(
+        fan,
+        fanGain,
+        roarSource,
+        roarFilter,
+        roarGain,
+        rumbleSource,
+        rumbleFilter,
+        rumbleGain,
+        abSource,
+        abFilter,
+        abGain,
+        crackleSource,
+        crackleFilter,
+        chop,
+        lfoA,
+        lfoB,
+        depthA,
+        depthB,
+        crackleGain,
+      );
+    }
+  }
+
+  update(params: AfterburningVoiceParams | null): void {
+    const context = this.context;
+    const share = 1 / Math.sqrt(this.engines.length);
+    for (const engine of this.engines) {
+      if (params === null) {
+        for (const gain of [engine.fanGain, engine.roarGain, engine.rumbleGain, engine.abGain, engine.crackleGain]) {
+          glide(gain.gain, 0, context, 0.6);
+        }
+        continue;
+      }
+      glide(engine.fan.frequency, params.fanHz * engine.detune, context, 0.15);
+      glide(engine.fanGain.gain, params.fanGain * share, context);
+      glide(engine.roarFilter.frequency, params.roarCutoffHz, context);
+      glide(engine.roarGain.gain, params.roarGain * share, context);
+      glide(engine.rumbleGain.gain, params.rumbleGain * share, context);
+      // The reheat comes in fast and leaves fast (fuel on / off).
+      glide(engine.abFilter.frequency, params.abCutoffHz, context, 0.1);
+      glide(engine.abGain.gain, params.abGain * share, context, 0.08);
+      glide(engine.crackleGain.gain, params.crackleGain * share, context, 0.08);
+    }
+  }
+
+  dispose(): void {
+    release(this.nodes);
+  }
+}
+
+/** One-shot: the low "thump" of an afterburner lighting. */
+export function playIgnition(context: BaseAudioContext, destination: AudioNode, noise: AudioBuffer, level: number): void {
+  const now = context.currentTime;
+  const body = context.createOscillator();
+  body.type = 'sine';
+  body.frequency.setValueAtTime(55, now);
+  body.frequency.exponentialRampToValueAtTime(28, now + 0.35);
+  const bodyGain = context.createGain();
+  bodyGain.gain.setValueAtTime(0, now);
+  bodyGain.gain.linearRampToValueAtTime(level, now + 0.012);
+  bodyGain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+  body.connect(bodyGain).connect(destination);
+  const burst = startNoise(context, noise);
+  const burstFilter = context.createBiquadFilter();
+  burstFilter.type = 'lowpass';
+  burstFilter.frequency.value = 420;
+  const burstGain = context.createGain();
+  burstGain.gain.setValueAtTime(0, now);
+  burstGain.gain.linearRampToValueAtTime(level * 0.7, now + 0.01);
+  burstGain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+  burst.connect(burstFilter).connect(burstGain).connect(destination);
+  body.start(now);
+  const end = now + 0.6;
+  body.stop(end);
+  burst.stop(end);
+  body.onended = () => release([body, bodyGain, burst, burstFilter, burstGain]);
 }
 
 /** Filtered noise with a level and a frequency (wind, tyre rumble). */

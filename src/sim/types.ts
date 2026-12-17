@@ -22,12 +22,29 @@ export type Vec3 = [number, number, number];
 /** [x, y, z, w] */
 export type Quat = [number, number, number, number];
 
-export type AircraftId = 'c172s' | 'da62' | 'a320neo' | 'b789' | 'a359';
-export const AIRCRAFT_IDS: readonly AircraftId[] = ['c172s', 'da62', 'a320neo', 'b789', 'a359'];
+export type CivilAircraftId = 'c172s' | 'da62' | 'a320neo' | 'b789' | 'a359';
+export type FighterId = 'f16c' | 'fa18e' | 'f35a' | 'typhoon' | 'su27';
+export type AircraftId = CivilAircraftId | FighterId;
+export const CIVIL_AIRCRAFT_IDS: readonly CivilAircraftId[] = ['c172s', 'da62', 'a320neo', 'b789', 'a359'];
+export const FIGHTER_IDS: readonly FighterId[] = ['f16c', 'fa18e', 'f35a', 'typhoon', 'su27'];
+/**
+ * Every flyable type, in wire order: index i in a state frame is AIRCRAFT_IDS[i]
+ * (src/shared/protocol/state.ts). APPEND ONLY: reordering changes what every index means.
+ */
+export const AIRCRAFT_IDS: readonly AircraftId[] = [...CIVIL_AIRCRAFT_IDS, ...FIGHTER_IDS];
+
+export function isFighterId(id: AircraftId): id is FighterId {
+  return (FIGHTER_IDS as readonly string[]).includes(id);
+}
 
 export type HandlingMode = 'assisted' | 'realistic';
 
-export type EngineKind = 'piston' | 'turbofan';
+/**
+ * 'turbofan' means an airliner's high-bypass turbofan; the fighters' afterburning (reheat)
+ * turbofans are a separate kind so that every existing `=== 'turbofan'` check keeps meaning
+ * "airliner".
+ */
+export type EngineKind = 'piston' | 'turbofan' | 'afterburning-turbofan';
 
 /** A citation for a published figure. */
 export interface SourceRef {
@@ -58,8 +75,13 @@ export interface PublishedSpecs {
     model: string;
     /** Rated power per engine in kW (piston). */
     powerKw?: number;
-    /** Rated static thrust per engine in kN (turbofan). */
+    /**
+     * Rated static thrust per engine in kN: take-off thrust for a turbofan, MAXIMUM (full
+     * afterburner, "wet") thrust for an afterburning turbofan.
+     */
     thrustKn?: number;
+    /** Afterburning turbofans: rated static thrust per engine without afterburner (MIL, "dry"), kN. */
+    dryThrustKn?: number;
   };
   /** Stall speed, clean configuration, at MTOW (Vs1), knots calibrated airspeed. */
   stallCleanKt: number;
@@ -87,6 +109,91 @@ export interface PublishedSpecs {
   /** Seats / typical passengers (informational). */
   seats?: string;
   sources: SourceRef[];
+  /** Fighters only: the figures that only fighters have, and which of the fields above are not published. */
+  fighter?: FighterPublished;
+}
+
+/**
+ * Required `PublishedSpecs` fields that a fighter's sources do not give. The aircraft picker and
+ * any test must not present such a field as a published figure.
+ *  - 'derived':     computed from published figures; `basis` gives the formula and inputs.
+ *  - 'estimate':    an engineering assumption; `basis` gives the reason.
+ *  - 'design-point': a reference condition chosen for the simulation, not a figure at all.
+ *  - 'unpublished': no figure exists in any source found; the field holds NaN so that nothing can
+ *                   mistake it for a number.
+ */
+export type FighterUnpublishedField =
+  | 'stallCleanKt'
+  | 'stallLandingKt'
+  | 'stallLandingMassKg'
+  | 'cruiseKtas'
+  | 'cruiseMach'
+  | 'cruiseAltFt'
+  | 'maxSpeedKt'
+  | 'climbRateFpm';
+
+export interface FighterFieldNote {
+  field: FighterUnpublishedField;
+  kind: 'derived' | 'estimate' | 'design-point' | 'unpublished';
+  basis: string;
+}
+
+/**
+ * Published figures that only fighters have (src/sim/aircraft/data/<fighter>.ts). Every number
+ * is PUBLISHED and cited in `PublishedSpecs.sources`, unless its comment says otherwise; `null`
+ * means no source gives it.
+ */
+export interface FighterPublished {
+  /** Maximum level Mach number, clean. */
+  maxMach: number;
+  /** Pressure altitude the maximum Mach is quoted at, ft; null when the source gives none. */
+  maxMachAltFt: number | null;
+  /** Maximum level true airspeed at sea level, kt, where published. */
+  maxSeaLevelKtas?: number;
+  /** Symmetric load-factor limit, clean, positive (g). */
+  gLimitPos: number;
+  /** Negative load-factor limit (g, a negative number); null when no source gives it. */
+  gLimitNeg: number | null;
+  /** Weight-scheduled positive limit (F/A-18E): gLimitPos up to fullLimitUpToKg, then falling linearly in mass to limitAtMtowG at MTOW. */
+  gSchedule?: { fullLimitUpToKg: number; limitAtMtowG: number };
+  /** Flight-control-system angle-of-attack limit in symmetric flight, deg; null = no limiter. */
+  aoaLimitDeg: number | null;
+  /** Spread of the published AoA-limit figures where sources disagree, deg. */
+  aoaLimitRangeDeg?: [number, number];
+  /** Equilibrium AoA with full aft stick at low speed when there is no limiter, deg. */
+  maxStickAoaDeg?: number;
+  /** Maximum roll rate (or roll-rate command), deg/s, with the condition it applies to. */
+  rollRateDegS?: number;
+  rollRateNote?: string;
+  /** Final approach, where published: speed (KCAS), mass, on-speed AoA, flap setting label. */
+  approach?: { kcas?: number; massKg?: number; aoaDeg?: number; flapLabel: string };
+  /** Published touchdown speed range, KCAS (Su-27). */
+  touchdownKcas?: [number, number];
+  /** Take-off ground roll / time to lift-off, where published, with the conditions. */
+  takeoff?: {
+    groundRollM?: number;
+    liftoffTimeS?: number;
+    massKg?: number;
+    /** Afterburner used for the published figure; null when the source does not say. */
+    reheat: boolean | null;
+    flapLabel: string;
+    headwindKt?: number;
+    rotateKcas?: number;
+    liftoffKcas?: number;
+  };
+  /** Landing ground roll, where published, with the conditions. */
+  landingRoll?: { m: number; massKg?: number; chute: boolean; headwindKt?: number };
+  /** Internal fuel, kg. */
+  internalFuelKg: number;
+  /** Fitted with a brake (drag) parachute in the variant modelled. */
+  dragChute: boolean;
+  /** Required fields above that hold no published figure, and why. */
+  notPublished: FighterFieldNote[];
+  /**
+   * Shown figures whose only source is C grade (a secondary source, or the conditions are not
+   * stated): the aircraft picker marks them "unverified".
+   */
+  unverified?: ('climbRateFpm' | 'maxSeaLevelKtas')[];
 }
 
 export interface FlapSetting {
@@ -111,12 +218,20 @@ export interface GearPoint {
 export interface AircraftGeometry {
   gear: GearPoint[];
   gearRetractable: boolean;
-  /** Structural points used for crash / collision checks (nose, tail, wingtips, belly, fin tip, engines). */
+  /**
+   * Structural points used for crash / collision checks (nose, tail, wingtips, belly, fin tip,
+   * engines). Twin-fin types have `finTipL` / `finTipR` instead of `finTip`.
+   */
   hull: { id: string; pos: Vec3 }[];
-  /** Pilot eye point (left seat for side-by-side cockpits). */
+  /** Pilot eye point (left seat for side-by-side cockpits; on the centreline for single seats). */
   eye: Vec3;
-  /** Propeller hub or engine intake positions, one per engine. */
+  /**
+   * One point per engine: propeller hub (pistons), intake centre (airliner turbofans), or the
+   * centre of the nozzle exit (afterburning turbofans: the thrust line).
+   */
   engines: Vec3[];
+  /** Afterburning turbofans: centre of each air-intake face (two intakes may feed one engine). */
+  intakes?: Vec3[];
   propDiameterM?: number;
 }
 
@@ -127,7 +242,7 @@ export interface AircraftSpec {
   manufacturer: string;
   /** Short display name, e.g. "C172S". */
   short: string;
-  category: 'single-piston' | 'twin-piston' | 'narrowbody-jet' | 'widebody-jet';
+  category: 'single-piston' | 'twin-piston' | 'narrowbody-jet' | 'widebody-jet' | 'fighter';
   published: PublishedSpecs;
   flaps: FlapSetting[];
   hasSpoilers: boolean;
@@ -275,6 +390,24 @@ export interface Telemetry {
   /** Current 1-g stall speed for the configuration and mass, IAS m/s. */
   stallSpeedMs: number;
   crashed: CrashReason | null;
+
+  // ---- afterburning turbofans and fly-by-wire fighters only (undefined for every other type) ----
+  /** Afterburner state. */
+  afterburner?: 'off' | 'lighting' | 'lit';
+  /** Afterburner share of the thrust range 0..1 ((T - Tmil) / (Tmax - Tmil), clamped), for HUD and audio. */
+  afterburnerFraction?: number;
+  /** Engine power level 0..100 (NASA TP-1538 convention: 50 = MIL, 100 = maximum afterburner). */
+  powerLevel?: number;
+  /** Exhaust-nozzle opening 0..1 (cockpit nozzle-position gauge, nozzle animation). */
+  nozzle?: number;
+  /** Throttle-lever position of the MIL detent; null when the type has none. */
+  leverDetent?: number | null;
+  /** Leading-edge flap deflection, deg (automatic). */
+  lefDeg?: number;
+  /** Brake-parachute state, types that have one. */
+  dragChute?: 'stowed' | 'deployed' | 'jettisoned';
+  /** True while a flight-control limiter (g or angle of attack) is reducing the pilot's command. */
+  limiterActive?: boolean;
 }
 
 /** Where and how to place the aircraft. */

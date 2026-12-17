@@ -3,7 +3,8 @@
  *
  *   npx tsx scripts/build-models/preview.ts <file.glb> --out <dir>
  *        [--views front-quarter,side,top,...] [--size 1024x768] [--name <prefix>]
- *        [--rotate <node>=<ax>,<ay>,<az>,<deg>]... [--focus <x>,<y>,<z>,<radius>] [--port 3210]
+ *        [--rotate <node>=<ax>,<ay>,<az>,<deg>]... [--hide <node>]... [--focus <x>,<y>,<z>,<radius>] [--port 3210]
+ *        [--no-label]
  *
  * Renders the model with three.js in headless Chromium (Playwright) under neutral studio
  * lighting, on a ground grid with a scale bar, and writes one PNG per view:
@@ -12,8 +13,10 @@
  * Views: front-quarter, rear-quarter, side, top, front, rear, bottom, low-quarter.
  * `--rotate` poses a named node before rendering (repeatable): rotation of <deg> degrees
  * about the given axis in the node's local frame, e.g. `--rotate gear_nose=-1,0,0,100`.
+ * `--hide` hides a named node (e.g. a fighter's afterburner flame) for the picture.
  * `--focus` frames a sphere (model coordinates, metres) instead of the whole model, for
- * close-ups of a detail. Back faces are culled, so inside-out triangles show up as holes.
+ * close-ups of a detail. `--no-label` leaves out the scale caption (picker thumbnails).
+ * Back faces are culled, so inside-out triangles show up as holes.
  */
 
 import { createServer, type Server } from 'node:http';
@@ -42,9 +45,13 @@ export interface PreviewOptions {
   height?: number;
   name?: string;
   rotations?: NodeRotation[];
+  /** Nodes to hide. */
+  hidden?: string[];
   /** Frame this sphere [x, y, z, radius] instead of the whole model. */
   focus?: [number, number, number, number];
   port?: number;
+  /** Leave out the scale caption. */
+  noLabel?: boolean;
 }
 
 const PAGE = `<!doctype html>
@@ -104,17 +111,26 @@ function nice(v) {
   return (m >= 5 ? 5 : m >= 2 ? 2 : 1) * p;
 }
 
-window.__load = async (rotations, focus) => {
+window.__load = async (rotations, focus, hidden) => {
   const gltf = await new GLTFLoader().loadAsync('/model.glb');
   scene.add(gltf.scene);
   const missing = [];
+  for (const name of hidden) {
+    const node = gltf.scene.getObjectByName(name);
+    if (!node) { missing.push(name); continue; }
+    node.visible = false;
+  }
   for (const r of rotations) {
     const node = gltf.scene.getObjectByName(r.node);
     if (!node) { missing.push(r.node); continue; }
     node.quaternion.setFromAxisAngle(new THREE.Vector3(...r.axis).normalize(), r.deg * Math.PI / 180);
   }
   gltf.scene.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(gltf.scene);
+  // Bounds of the visible meshes only (hidden nodes do not count).
+  const box = new THREE.Box3();
+  gltf.scene.traverseVisible((o) => {
+    if (o.isMesh) box.union(new THREE.Box3().setFromBufferAttribute(o.geometry.attributes.position).applyMatrix4(o.matrixWorld));
+  });
   const size = box.getSize(new THREE.Vector3());
   const extent = Math.max(size.x, size.z);
   const cell = nice(extent / 12);
@@ -241,7 +257,10 @@ export async function renderPreview(options: PreviewOptions): Promise<string[]> 
     });
     await page.goto(`http://127.0.0.1:${port}/`);
     await page.waitForFunction('typeof window.__load === "function"', undefined, { timeout: 60_000 });
-    const info = (await page.evaluate(`window.__load(${JSON.stringify(options.rotations ?? [])}, ${JSON.stringify(options.focus ?? null)})`)) as {
+    if (options.noLabel === true) await page.evaluate(`document.getElementById('label').style.display = 'none'`);
+    const info = (await page.evaluate(
+      `window.__load(${JSON.stringify(options.rotations ?? [])}, ${JSON.stringify(options.focus ?? null)}, ${JSON.stringify(options.hidden ?? [])})`,
+    )) as {
       missing: string[];
     };
     if (info.missing.length > 0) throw new Error(`nodes not found in ${options.file}: ${info.missing.join(', ')}`);
@@ -262,7 +281,7 @@ export async function renderPreview(options: PreviewOptions): Promise<string[]> 
 function parseArgs(argv: string[]): PreviewOptions {
   let file: string | undefined;
   let outDir: string | undefined;
-  const options: Partial<PreviewOptions> = { rotations: [] };
+  const options: Partial<PreviewOptions> = { rotations: [], hidden: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = (): string => {
@@ -289,14 +308,19 @@ function parseArgs(argv: string[]): PreviewOptions {
       const m = /^([^=]+)=(-?[\d.eE+-]+),(-?[\d.eE+-]+),(-?[\d.eE+-]+),(-?[\d.eE+-]+)$/.exec(next());
       if (!m) throw new Error('--rotate expects <node>=<ax>,<ay>,<az>,<deg>');
       options.rotations?.push({ node: m[1], axis: [Number(m[2]), Number(m[3]), Number(m[4])], deg: Number(m[5]) });
+    } else if (a === '--hide') {
+      options.hidden?.push(next());
     } else if (a === '--focus') {
       const v = next().split(',').map(Number);
       if (v.length !== 4 || v.some((n) => !Number.isFinite(n))) throw new Error('--focus expects <x>,<y>,<z>,<radius>');
       options.focus = [v[0], v[1], v[2], v[3]];
-    } else if (a.startsWith('--')) throw new Error(`unknown option ${a}`);
+    } else if (a === '--no-label') options.noLabel = true;
+    else if (a.startsWith('--')) throw new Error(`unknown option ${a}`);
     else file = a;
   }
-  if (!file || !outDir) throw new Error('usage: preview.ts <file.glb> --out <dir> [--views a,b] [--size WxH] [--name p] [--rotate node=x,y,z,deg] [--focus x,y,z,r]');
+  if (!file || !outDir) {
+    throw new Error('usage: preview.ts <file.glb> --out <dir> [--views a,b] [--size WxH] [--name p] [--rotate node=x,y,z,deg] [--hide node] [--focus x,y,z,r]');
+  }
   return { ...options, file, outDir };
 }
 

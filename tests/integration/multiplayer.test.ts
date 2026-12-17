@@ -7,6 +7,7 @@ import {
   type PlayerState,
   RoomListResponseSchema,
 } from '@/shared/protocol';
+import { ROOM_NAMESPACE } from '@/server/redisRoomStore';
 import { RawClient, startFlying, TracedClient } from './clients';
 import { redisServerAvailable, type RedisHandle, type ServerHandle, sleep, startRedis, startServer, waitFor } from './harness';
 
@@ -214,10 +215,14 @@ describe.skipIf(!available)('multiplayer on real processes: redis-server + sever
     expect(backAt - cutAt).toBeLessThan(2000);
     expect(alice.id).toBe(aliceId);
     expect(alice.sockets.map((s) => s.url)).toEqual([a.wsUrl, b.wsUrl]);
-    const seat = JSON.parse((await redis.client.hget(`os:room:${alice.code}`, 'd')) ?? '{}') as {
+    const seat = JSON.parse((await redis.client.hget(`${ROOM_NAMESPACE}room:${alice.code}`, 'd')) ?? '{}') as {
       seats: Record<string, { i: string; c: number }>;
     };
     expect(seat.seats[aliceId]).toMatchObject({ i: await instanceId(b), c: 1 });
+    // The room lives under this protocol version: an instance of protocol 1 ("os:room:<code>")
+    // neither finds it nor relays its messages.
+    expect(ROOM_NAMESPACE).toBe(`os:p${PROTOCOL_VERSION}:`);
+    expect(await redis.client.exists(`os:room:${alice.code}`)).toBe(0);
 
     await waitFor('chat delivered', () => bob.chat.length === 1 && carol.chat.length === 1);
     await sleep(1500);
@@ -296,21 +301,21 @@ describe.skipIf(!available)('multiplayer on real processes: redis-server + sever
       const list = RoomListResponseSchema.parse(await (await fetch(`${a.httpUrl}/api/rooms`)).json());
       return list.rooms.some((room) => room.code === lonely && room.players === 1);
     });
-    expect(await redis.client.exists(`os:room:${lonely}`)).toBe(1);
+    expect(await redis.client.exists(`${ROOM_NAMESPACE}room:${lonely}`)).toBe(1);
 
     const killedAt = performance.now();
     await c.stop('SIGKILL');
     // Dave and Frank's clients keep trying the dead instance; nobody takes their seats back.
     await waitFor('bob sees dave leave', () => !bob.client.players.some((p) => p.id === daveId), LEASE_MS + 4 * HEARTBEAT_MS + 2000);
     const leftAfter = performance.now() - killedAt;
-    await waitFor('the lonely room expires', async () => (await redis.client.exists(`os:room:${lonely}`)) === 0, ROOM_TTL_MS + 3000);
+    await waitFor('the lonely room expires', async () => (await redis.client.exists(`${ROOM_NAMESPACE}room:${lonely}`)) === 0, ROOM_TTL_MS + 3000);
     const expiredAfter = performance.now() - killedAt;
     console.info(
       `[integration] crash: player announced gone ${leftAfter.toFixed(0)} ms after SIGKILL (lease ${LEASE_MS} ms), ` +
         `orphaned room expired after ${expiredAfter.toFixed(0)} ms (TTL ${ROOM_TTL_MS} ms)`,
     );
     expect(leftAfter).toBeGreaterThan(LEASE_MS - HEARTBEAT_MS - 1000);
-    expect(await redis.client.exists(`os:log:${lonely}`)).toBe(0);
+    expect(await redis.client.exists(`${ROOM_NAMESPACE}log:${lonely}`)).toBe(0);
     const list = RoomListResponseSchema.parse(await (await fetch(`${a.httpUrl}/api/rooms`)).json());
     expect(list.rooms.some((room) => room.code === lonely)).toBe(false);
     expect(await redis.client.zscore('os:public', lonely)).toBeNull();
@@ -385,7 +390,7 @@ describe.skipIf(!available)('multiplayer on real processes: redis-server + sever
     const refused = racers.filter((r) => r.of('error').some((e) => e.code === 'room-full'));
     expect(welcomed).toHaveLength(MAX_PLAYERS);
     expect(refused).toHaveLength(20 - MAX_PLAYERS);
-    const stored = JSON.parse((await redis.client.hget(`os:room:${code}`, 'd')) ?? '{}') as { seats: Record<string, unknown> };
+    const stored = JSON.parse((await redis.client.hget(`${ROOM_NAMESPACE}room:${code}`, 'd')) ?? '{}') as { seats: Record<string, unknown> };
     expect(Object.keys(stored.seats)).toHaveLength(MAX_PLAYERS);
     racers.forEach((racer) => racer.close());
   });

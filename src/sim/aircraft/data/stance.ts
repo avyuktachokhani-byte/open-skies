@@ -87,3 +87,29 @@ export const ISA_STRATOSPHERE_SOUND_SPEED_KT = 573.57;
 export function stratosphereKtas(mach: number): number {
   return Math.round(mach * ISA_STRATOSPHERE_SOUND_SPEED_KT);
 }
+
+// ---- unit conversions for figures published in imperial / technical units ------------------------
+
+/** Pounds to kilograms (exact). */
+export const LB_TO_KG = 0.45359237;
+/** Pound-force to kilonewtons. */
+export const LBF_TO_KN = 0.0044482216152605;
+/** Kilogram-force to kilonewtons (exact). */
+export const KGF_TO_KN = 0.00980665;
+/** Feet to metres (exact). */
+export const FT_TO_M = 0.3048;
+/** Kilometres per hour to knots (exact). */
+export const KMH_TO_KT = 1 / 1.852;
+
+const KNOT_MS = 1852 / 3600;
+const SEA_LEVEL_DENSITY = 1.225;
+const STANDARD_GRAVITY = 9.80665;
+
+/**
+ * Speed (knots; at sea level ISA true = calibrated airspeed) at which a wing of `wingAreaM2`
+ * carries `massKg` in 1-g level flight at lift coefficient `cl`. Used for the DERIVED 1-g
+ * minimum speeds of the fighters: V = sqrt(2 m g / (rho0 S CL)).
+ */
+export function oneGSpeedKt(massKg: number, wingAreaM2: number, cl: number): number {
+  return Math.sqrt((2 * massKg * STANDARD_GRAVITY) / (SEA_LEVEL_DENSITY * wingAreaM2 * cl)) / KNOT_MS;
+}

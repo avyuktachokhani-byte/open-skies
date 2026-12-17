@@ -52,6 +52,8 @@ export type Parts = Record<string, Soup> | Map<string, Soup>;
 export class Model {
   readonly root: ModelNode;
   private readonly byName = new Map<string, ModelNode>();
+  /** Nodes left out of the bounds and bounding radius (an afterburner plume is not airframe). */
+  private readonly unbounded = new Set<string>();
 
   constructor(
     readonly name: string,
@@ -62,6 +64,12 @@ export class Model {
     this.root = new ModelNode(name, [0, 0, 0], null);
     this.byName.set('root', this.root);
     this.byName.set(name, this.root);
+  }
+
+  /** Leave a node's geometry out of the bounds and bounding radius. */
+  excludeFromBounds(name: string): void {
+    this.get(name);
+    this.unbounded.add(name);
   }
 
   /** Create a named child node whose origin is at `pivot` (absolute model coordinates). */
@@ -171,7 +179,7 @@ export class Model {
         }
         for (const [key, m] of merged) {
           const count = m.positions.length / 3;
-          for (let i = 0; i < count; i++) {
+          for (let i = 0; i < (this.unbounded.has(n.name) ? 0 : count); i++) {
             const p = add([m.positions[i * 3], m.positions[i * 3 + 1], m.positions[i * 3 + 2]], n.pivot);
             for (let k = 0; k < 3; k++) {
               if (p[k] < min[k]) min[k] = p[k];

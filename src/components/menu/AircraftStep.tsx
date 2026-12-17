@@ -4,7 +4,7 @@ import Image from 'next/image';
 import { Segmented } from '@/components/ui';
 import { useSettingsStore } from '@/state/settingsStore';
 import { updateMenuDraft, type MenuDraft } from '@/state/uiStore';
-import { AIRCRAFT_IDS } from '@/sim/types';
+import { CIVIL_AIRCRAFT_IDS, FIGHTER_IDS, type AircraftId } from '@/sim/types';
 import { aircraftInfo } from './aircraftInfo';
 import { HANDLING_OPTIONS, handlingOption } from './handling';
 import styles from './menu.module.css';
@@ -13,8 +13,16 @@ import styles from './menu.module.css';
 const THUMB_WIDTH = 240;
 const THUMB_HEIGHT = 135;
 
+const GROUPS: readonly { id: 'civil' | 'fighter'; title: string; ids: readonly AircraftId[] }[] = [
+  { id: 'civil', title: 'Civil', ids: CIVIL_AIRCRAFT_IDS },
+  { id: 'fighter', title: 'Fighter jets', ids: FIGHTER_IDS },
+];
 
-/** Step 1: the five aircraft with our model's picture and the real published figures, and the handling mode. */
+/** The fighters are real types: say plainly that the project has nothing to do with their makers. */
+export const FIGHTER_DISCLAIMER =
+  'Open Skies is not affiliated with, endorsed by or sponsored by Lockheed Martin, Boeing, Eurofighter, Sukhoi or the engine makers (General Electric, Pratt & Whitney, Eurojet, UEC-Saturn). The names identify the real aircraft that the models and flight dynamics are based on.';
+
+/** Step 1: the aircraft (civil types and fighter jets) with our model's picture and the real published figures, and the handling mode. */
 export function AircraftStep({ draft }: { draft: MenuDraft }) {
   const units = useSettingsStore((state) => state.units);
   const selected = aircraftInfo(draft.aircraftId, units);
@@ -26,44 +34,56 @@ export function AircraftStep({ draft }: { draft: MenuDraft }) {
         <h2 className={styles.stepHeading} id="aircraft-heading">
           Choose your aircraft
         </h2>
-        <div role="radiogroup" aria-labelledby="aircraft-heading" className={styles.aircraftCards}>
-          {AIRCRAFT_IDS.map((id) => {
-            const info = aircraftInfo(id, units);
-            const checked = id === draft.aircraftId;
-            return (
-              <button
-                key={id}
-                type="button"
-                role="radio"
-                aria-checked={checked}
-                className={styles.aircraftCard}
-                data-testid={`aircraft-option-${id}`}
-                onClick={() => updateMenuDraft({ aircraftId: id })}
-              >
-                <Image
-                  className={styles.aircraftThumb}
-                  src={info.thumbnail}
-                  alt=""
-                  width={THUMB_WIDTH}
-                  height={THUMB_HEIGHT}
-                  unoptimized
-                  draggable={false}
-                />
-                <span className={styles.aircraftText}>
-                  <span className={styles.aircraftName}>{info.name}</span>
-                  <span className={styles.aircraftCategory}>{info.category}</span>
-                  <span className={styles.aircraftHeadline}>
-                    {info.headline.map((row) => (
-                      <span key={row.id}>
-                        <span className={styles.headlineLabel}>{row.label}</span> {row.value}
+        {GROUPS.map((group) => (
+          <section key={group.id} className={styles.aircraftGroup} data-testid={`aircraft-group-${group.id}`}>
+            <h3 className={styles.aircraftGroupHeading} id={`aircraft-group-${group.id}`}>
+              {group.title}
+            </h3>
+            <div role="radiogroup" aria-labelledby={`aircraft-heading aircraft-group-${group.id}`} className={styles.aircraftCards}>
+              {group.ids.map((id) => {
+                const info = aircraftInfo(id, units);
+                const checked = id === draft.aircraftId;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={checked}
+                    className={styles.aircraftCard}
+                    data-testid={`aircraft-option-${id}`}
+                    onClick={() => updateMenuDraft({ aircraftId: id })}
+                  >
+                    <Image
+                      className={styles.aircraftThumb}
+                      src={info.thumbnail}
+                      alt=""
+                      width={THUMB_WIDTH}
+                      height={THUMB_HEIGHT}
+                      unoptimized
+                      draggable={false}
+                    />
+                    <span className={styles.aircraftText}>
+                      <span className={styles.aircraftName}>{info.name}</span>
+                      <span className={styles.aircraftCategory}>{info.category}</span>
+                      <span className={styles.aircraftHeadline}>
+                        {info.headline.map((row) => (
+                          <span key={row.id}>
+                            <span className={styles.headlineLabel}>{row.label}</span> {row.value}
+                          </span>
+                        ))}
                       </span>
-                    ))}
-                  </span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {group.id === 'fighter' ? (
+              <p className={styles.aircraftDisclaimer} data-testid="fighter-disclaimer">
+                {FIGHTER_DISCLAIMER}
+              </p>
+            ) : null}
+          </section>
+        ))}
         <div className={styles.handling}>
           <Segmented
             label="Handling"

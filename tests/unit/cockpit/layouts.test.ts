@@ -13,7 +13,7 @@ import {
   type PartSpec,
 } from '@/engine/render/cockpit/layouts/types';
 import { AIRCRAFT_DATA } from '@/sim/aircraft/data';
-import type { AircraftId } from '@/sim/types';
+import { isFighterId, type AircraftId } from '@/sim/types';
 
 const IDS = Object.keys(AIRCRAFT_DATA) as AircraftId[];
 
@@ -43,7 +43,9 @@ function partCentre(part: PartSpec): Vector3 {
   return centre;
 }
 
-describe.each(IDS)('%s cockpit layout', (id) => {
+// Civil types. The fighters are single-seat (one stick, one pair of pedals, a flap lever only
+// where there are flap positions to select): fighterLayouts.test.ts checks them.
+describe.each(IDS.filter((id) => !isFighterId(id)))('%s cockpit layout', (id) => {
   const layout = COCKPIT_LAYOUTS[id];
   const data = AIRCRAFT_DATA[id];
 

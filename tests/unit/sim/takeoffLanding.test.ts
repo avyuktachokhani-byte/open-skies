@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { AIRCRAFT, AIRCRAFT_IDS, createFlightModel, type AircraftId } from '@/sim';
+import { AIRCRAFT, AIRCRAFT_IDS, CIVIL_AIRCRAFT_IDS, createFlightModel, type AircraftId, type CivilAircraftId } from '@/sim';
 import { AIRCRAFT_DIMENSIONS } from '@/sim/aircraft/data';
 import { geodesicDistance } from '@/lib/geo/geodesic';
 import { DEG, FT, KT, controls, env, fly, groundPlane, headingDelta, isJet, modelOf } from './helpers';
@@ -121,7 +121,7 @@ describe.each(AIRCRAFT_IDS)('%s on the ground', (id) => {
  *    tabulated by Wikipedia / EUROCONTROL. A field length is the distance to 35 ft with regulatory margins, so
  *    the all-engine distance to 35 ft flown here should be near it, not above it by much.
  */
-const TAKEOFF_PUBLISHED: Record<AircraftId, { groundRollM?: number; over50ftM?: number; fieldLengthM?: number }> = {
+const TAKEOFF_PUBLISHED: Record<CivilAircraftId, { groundRollM?: number; over50ftM?: number; fieldLengthM?: number }> = {
   c172s: { groundRollM: 960 * FT, over50ftM: 1630 * FT },
   da62: { groundRollM: 480, over50ftM: 833 },
   a320neo: { fieldLengthM: 1951 },
@@ -129,7 +129,7 @@ const TAKEOFF_PUBLISHED: Record<AircraftId, { groundRollM?: number; over50ftM?: 
   a359: { fieldLengthM: 2600 },
 };
 
-describe.each(AIRCRAFT_IDS)('%s take-off at MTOW (simulated)', (id) => {
+describe.each(CIVIL_AIRCRAFT_IDS)('%s take-off at MTOW (simulated)', (id) => {
   const published = TAKEOFF_PUBLISHED[id];
 
   it.each(['assisted', 'realistic'] as const)('%s mode: lifts off between 1.0 and 1.35 Vs after a plausible ground roll and climbs away', (mode) => {
@@ -201,7 +201,7 @@ describe.each(AIRCRAFT_IDS)('%s take-off at MTOW (simulated)', (id) => {
  */
 const LANDING_ROLL_PUBLISHED: Partial<Record<AircraftId, number>> = { c172s: 575 * FT, da62: 441 };
 
-describe.each(AIRCRAFT_IDS)('%s landing at the landing reference mass (simulated, assisted mode)', (id) => {
+describe.each(CIVIL_AIRCRAFT_IDS)('%s landing at the landing reference mass (simulated, assisted mode)', (id) => {
   const pub = AIRCRAFT[id].published;
 
   it('flies the approach, flares, touches down gently, brakes to a stop in a plausible distance and stays stopped', () => {

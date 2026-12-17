@@ -12,7 +12,12 @@
  *    that is linear, rounds off to the maximum lift of the configuration, breaks, and joins the
  *    flat-plate curve; the two wing halves are evaluated separately so that a stalled wing loses
  *    its roll damping and drops.
- *  - Propulsion: piston engine + propeller, or turbofan with spool lag.
+ *  - Propulsion: piston engine + propeller, or turbofan with spool lag, or (fighters) an
+ *    afterburning turbofan (src/sim/fighter/engine.ts).
+ *  - Fighters add Mach tables for drag, lift slope, maximum lift, induced drag, static margin and
+ *    control power, their flight-control laws (src/sim/fighter/fcs.ts), automatic high lift, a
+ *    speedbrake and a brake parachute. All of it runs only when `params.fighter` is set: the
+ *    civil types execute exactly the statements they did before (tests/unit/sim/civilDigest.test.ts).
  *  - Landing gear: one spring-damper strut per leg on the sloped ground plane, with a
  *    stretched-string tyre model (true static friction: the aircraft stands still with the
  *    brakes on, also on a slope).
@@ -38,6 +43,11 @@ import {
   type Atmosphere,
 } from './atmosphere';
 import type { FlightModelParams, PistonEngineParams, TurbofanEngineParams } from './modelParams';
+import { buildLiftSlopeTable, inducedFactor as inducedDragFactor } from './fighter/aero';
+import { AfterburningEngine, type ThrustLevels } from './fighter/engine';
+import { FighterFcs, createFcsIo, scheduledLimitG, type FcsIo } from './fighter/fcs';
+import type { FighterParams } from './fighter/params';
+import { MachTableSet } from './fighter/tables';
 import type {
   AircraftSpec,
   ControlInput,
@@ -73,6 +83,18 @@ const GUST_RMS_HORIZONTAL = 4.0;
 const GUST_RMS_VERTICAL = 3.0;
 const GUST_LENGTH_M = 300;
 const GUST_SEED = 0x9e3779b9;
+
+/** Fighters: how far past the published Mach limit and maximum airspeed the overspeed warning comes on. */
+export const OVERSPEED_MARGIN = { mach: 0.02, casFraction: 0.01 } as const;
+
+/** Columns of a fighter's Mach table set. */
+const MACH_CD0 = 0;
+const MACH_CL_ALPHA = 1;
+const MACH_CL_MAX_RATIO = 2;
+const MACH_SUCTION = 3;
+const MACH_MARGIN = 4;
+const MACH_PITCH_POWER = 5;
+const MACH_ROLL_POWER = 6;
 
 function clamp(x: number, lo: number, hi: number): number {
   return x < lo ? lo : x > hi ? hi : x;
@@ -143,6 +165,18 @@ export class RigidBodyFlightModel implements FlightModel {
   private readonly params: FlightModelParams;
   private readonly piston: PistonEngineParams | null;
   private readonly fan: TurbofanEngineParams | null;
+  /** Fighters only (null for every civil type). */
+  private readonly fighter: FighterParams | null;
+  private readonly jet: AfterburningEngine | null;
+  private readonly fcs: FighterFcs | null;
+  private readonly fcsIo: FcsIo;
+  /** Fighters: the Mach tables, columns in the order of the MACH_* indices. */
+  private readonly machTables: MachTableSet | null;
+  /** High-lift maximum-lift increment per configuration (fighters). */
+  private readonly clMaxIncTab: Float64Array;
+  /** Structural failure load factors (fighters: 1.5 x the limit load at this mass). */
+  private readonly failPositiveG: number;
+  private readonly failNegativeG: number;
 
   // ---- constants derived from the specification -------------------------------------------
   private readonly wingArea: number;
@@ -247,6 +281,25 @@ export class RigidBodyFlightModel implements FlightModel {
   private lastSeparation = 0;
   private lastDeviation = 0;
 
+  // ---- fighters: Mach-dependent values refreshed with the configuration ----------------------
+  private fCd0 = 0;
+  private fInducedK = 0;
+  private fCmAlpha = 0;
+  private fPitchPower = 1;
+  private fRollPower = 1;
+  /** Highest lift coefficient the FCS lets the wing use (at the AoA limit or the lift peak). */
+  private fUsableCl = 1;
+  private readonly thrustLevels: ThrustLevels = { idle: 0, mil: 0, max: 0 };
+  // Control moments per unit surface and the rest of the moment (last step), for the NDI laws.
+  private pitchCtrlMoment = 0;
+  private rollAilMoment = 0;
+  private rollRudMoment = 0;
+  private yawAilMoment = 0;
+  private yawRudMoment = 0;
+  private limiterActive = false;
+  private chute: 'stowed' | 'deployed' | 'jettisoned' = 'stowed';
+  private brakePrev = 0;
+
   // ---- forces, moments and derived outputs --------------------------------------------------
   private fx = 0;
   private fy = 0;
@@ -300,6 +353,9 @@ export class RigidBodyFlightModel implements FlightModel {
     this.fan = params.engine.kind === 'turbofan' ? params.engine : null;
     const pub = spec.published;
     const aero = params.aero;
+    const fighter = params.fighter ?? null;
+    this.fighter = fighter;
+    this.fcsIo = createFcsIo();
 
     this.wingArea = pub.wingAreaM2;
     this.span = pub.wingSpanM;
@@ -324,9 +380,45 @@ export class RigidBodyFlightModel implements FlightModel {
     this.iyy = massKg * params.gyrationM.y * params.gyrationM.y;
     this.izz = massKg * params.gyrationM.z * params.gyrationM.z;
 
+    if (fighter !== null) {
+      const fa = fighter.aero;
+      if (params.engine.kind !== 'afterburning-turbofan') throw new Error(`${spec.id}: a fighter needs an afterburning engine`);
+      this.jet = new AfterburningEngine(params.engine, pub.engine.count, pub.engine.thrustKn ?? 0, pub.engine.dryThrustKn ?? 0);
+      const columns: (readonly number[])[] = [];
+      columns[MACH_CD0] = fa.cd0;
+      columns[MACH_CL_ALPHA] = buildLiftSlopeTable(fa);
+      columns[MACH_CL_MAX_RATIO] = fa.clMaxRatio;
+      columns[MACH_SUCTION] = fa.suction;
+      columns[MACH_MARGIN] = fa.staticMargin;
+      columns[MACH_PITCH_POWER] = fa.pitchPower;
+      columns[MACH_ROLL_POWER] = fa.rollPower;
+      this.machTables = new MachTableSet(fa.mach, columns);
+      this.fcs = new FighterFcs(fighter.control, params.assisted, massKg, pub.mtowKg);
+      // Structure: ultimate load 1.5 x the published limit load (design.md 5), scheduled with
+      // mass like the limit itself, and independent of what the control laws are set to. Where no
+      // limit is published the model's own structure figure (an estimate) stands.
+      const limits = pub.fighter;
+      this.failPositiveG = limits === undefined ? params.structure.failPositiveG : 1.5 * scheduledLimitG(limits.gLimitPos, limits.gSchedule, massKg, pub.mtowKg);
+      const limitNeg = limits === undefined ? null : limits.gLimitNeg;
+      this.failNegativeG = limitNeg === null ? params.structure.failNegativeG : 1.5 * Math.abs(limitNeg);
+    } else {
+      this.jet = null;
+      this.machTables = null;
+      this.fcs = null;
+      this.failPositiveG = params.structure.failPositiveG;
+      this.failNegativeG = params.structure.failNegativeG;
+    }
+
     // ---- flap tables: maximum lift of each configuration from its stall speed ----------------
-    const detents = spec.flaps.length;
-    if (
+    const detents = fighter !== null ? fighter.highLift.positions.length : spec.flaps.length;
+    if (fighter !== null) {
+      // Fighters: the tables describe the effective high-lift configurations, and the maximum
+      // lift is the published / fitted clean value plus each configuration's increment.
+      const hl = fighter.highLift;
+      if (aero.flapLift0.length !== detents || aero.flapDrag.length !== detents || aero.pitchFlap.length !== detents || hl.clMaxIncrement.length !== detents) {
+        throw new Error(`${spec.id}: fighter high-lift tables must have one entry per configuration`);
+      }
+    } else if (
       aero.flapLift0.length !== detents ||
       aero.stall.length !== detents ||
       aero.flapDrag.length !== detents ||
@@ -340,8 +432,18 @@ export class RigidBodyFlightModel implements FlightModel {
     this.liftMaxTrimTab = new Float64Array(detents);
     this.flapDragTab = new Float64Array(detents);
     this.pitchFlapTab = new Float64Array(detents);
+    this.clMaxIncTab = new Float64Array(detents);
     const round = aero.stallRoundDeg * DEG_TO_RAD;
-    for (let d = 0; d < detents; d++) {
+    for (let d = 0; fighter !== null && d < detents; d++) {
+      this.flapPosTab[d] = fighter.highLift.positions[d];
+      this.lift0Tab[d] = aero.lift0 + aero.flapLift0[d];
+      this.flapDragTab[d] = aero.flapDrag[d];
+      this.pitchFlapTab[d] = aero.pitchFlap[d];
+      this.clMaxIncTab[d] = fighter.highLift.clMaxIncrement[d];
+      this.liftMaxWingTab[d] = fighter.aero.clMax0 + fighter.highLift.clMaxIncrement[d];
+      this.liftMaxTrimTab[d] = this.liftMaxWingTab[d];
+    }
+    for (let d = 0; fighter === null && d < detents; d++) {
       this.flapPosTab[d] = spec.flaps[d].position;
       this.lift0Tab[d] = aero.lift0 + aero.flapLift0[d];
       this.flapDragTab[d] = aero.flapDrag[d];
@@ -532,6 +634,9 @@ export class RigidBodyFlightModel implements FlightModel {
     this.phiRef = 0;
     this.psiRef = this.psi;
     this.alphaPrev = this.alpha;
+    // The fighter's g command starts at the trimmed load factor (less than 1 g in level flight over
+    // the curved Earth), so the trimmed condition is held hands-off.
+    if (this.fcs !== null) this.fcs.reset(this.theta, this.psi, this.alpha, s.pitchTrim, false, this.gLoad);
     return result;
   }
 
@@ -570,6 +675,11 @@ export class RigidBodyFlightModel implements FlightModel {
     this.wheelsOnGroundPrev = 0;
     s.brake = 0;
     s.gearPos = this.retractable ? 0 : 1;
+    if (this.fighter !== null) {
+      this.chute = 'stowed';
+      this.brakePrev = 0;
+      this.limiterActive = false;
+    }
   }
 
   step(dt: number, input: ControlInput, env: Environment, mode: HandlingMode): void {
@@ -580,7 +690,8 @@ export class RigidBodyFlightModel implements FlightModel {
     this.kinematics(env);
     this.refreshConfiguration();
     this.updateSystems(dt, input);
-    if (mode === 'assisted') this.updateAssisted(dt, input);
+    if (this.fcs !== null) this.updateFighterLaws(dt, input, mode);
+    else if (mode === 'assisted') this.updateAssisted(dt, input);
     else this.updateRealistic(dt, input);
     this.updateSurfaces(dt);
     this.updateEngine(dt);
@@ -643,10 +754,9 @@ export class RigidBodyFlightModel implements FlightModel {
 
     // Structural failure: aerodynamic load beyond the failure load factors. The 50 ms filter
     // only keeps single-step spikes out; a wing does not survive a tenth of a second at 9 g.
-    const lim = this.params.structure;
     const k = dt / (0.05 + dt);
     this.aeroLoadFiltered += (this.gLoad - this.aeroLoadFiltered) * k;
-    if (!s.onGround && (this.aeroLoadFiltered > lim.failPositiveG || this.aeroLoadFiltered < -lim.failNegativeG)) {
+    if (!s.onGround && (this.aeroLoadFiltered > this.failPositiveG || this.aeroLoadFiltered < -this.failNegativeG)) {
       this.wreck('overstress');
     }
   }
@@ -758,11 +868,45 @@ export class RigidBodyFlightModel implements FlightModel {
     t.stallSpeedMs = stallCas;
     // Horn / stick shaker: the angle of attack at which lift is CLmax / factor^2, in flight only.
     const f = this.params.stallWarningFactor;
-    const alphaWarn = (this.clMaxWing / (f * f) - this.cl0) / this.clSlope;
     const airborneSpeed = this.qbar * this.wingArea * this.clMaxTrim > 0.25 * s.massKg * G0;
-    t.stallWarning = s.crashed === null && !s.onGround && airborneSpeed && (this.alpha > alphaWarn || s.stalled);
-    t.overspeed = cas > this.vmoMs || this.mach > this.mmo;
+    if (this.fighter !== null) {
+      // Fighters: a low-speed warning. It sounds when the angle of attack is in the top of the
+      // usable range (lift above usable / factor^2) while slow (below 1.3 x the 1-g minimum
+      // speed), or when the wing is stalled; not in hard manoeuvring at speed, where flying on the
+      // FCS limit is normal. An engineering rule of this simulation, not a published system.
+      const alphaWarnF = (this.fUsableCl / (f * f) - this.cl0) / this.clSlope;
+      t.stallWarning = s.crashed === null && !s.onGround && airborneSpeed && ((this.alpha > alphaWarnF && cas < 1.3 * stallCas) || s.stalled);
+      this.fighterTelemetry(t);
+    } else {
+      const alphaWarn = (this.clMaxWing / (f * f) - this.cl0) / this.clSlope;
+      t.stallWarning = s.crashed === null && !s.onGround && airborneSpeed && (this.alpha > alphaWarn || s.stalled);
+    }
+    // Fighters: the published top speeds are both the limit and what full afterburner gives in level
+    // flight (the model is fitted to them), and they are quoted to two decimals of Mach or to the
+    // nearest 10 kt; the warning comes on a margin above them (OVERSPEED_MARGIN), so level flight at
+    // full afterburner does not flicker it and a dive past the limit still sets it.
+    t.overspeed =
+      this.fighter !== null
+        ? cas > this.vmoMs * (1 + OVERSPEED_MARGIN.casFraction) || this.mach > this.mmo + OVERSPEED_MARGIN.mach
+        : cas > this.vmoMs || this.mach > this.mmo;
     return t;
+  }
+
+  /** Afterburner, nozzle, high-lift and limiter telemetry of a fighter. */
+  private fighterTelemetry(t: Telemetry): void {
+    const jet = this.jet as AfterburningEngine;
+    const fighter = this.fighter as FighterParams;
+    t.afterburner = jet.afterburner;
+    t.afterburnerFraction = jet.afterburnerFraction();
+    t.powerLevel = jet.power;
+    t.nozzle = jet.nozzle();
+    t.leverDetent = jet.params.leverDetent;
+    const lef = fighter.lef;
+    const aDeg = this.alpha * RAD_TO_DEG;
+    const qOverP = this.atmo.pressurePa > 0 ? this.qbar / this.atmo.pressurePa : 0;
+    t.lefDeg = this.state.onGround ? 0 : clamp(lef.perAlpha * aDeg - lef.perQbarOverP * qOverP + lef.bias, 0, lef.maxDeg);
+    if (fighter.dragChute !== null) t.dragChute = this.chute;
+    t.limiterActive = this.limiterActive;
   }
 
   /**
@@ -775,9 +919,9 @@ export class RigidBodyFlightModel implements FlightModel {
     const lonDeg = req.lonDeg ?? 0;
     const headingDeg = req.headingDeg ?? 0;
     const fixedThrottle = req.throttle !== undefined;
-    const flapIndex = clamp(Math.round(req.flapIndex ?? 0), 0, this.flapPosTab.length - 1);
+    const flapIndex = clamp(Math.round(req.flapIndex ?? 0), 0, (this.fighter !== null ? this.spec.flaps.length : this.flapPosTab.length) - 1);
     s.flapIndex = flapIndex;
-    s.flapPos = this.flapPosTab[flapIndex];
+    s.flapPos = this.fighter !== null ? this.fighterFlapTarget(flapIndex, req.gearDown === true) : this.flapPosTab[flapIndex];
     s.gearPos = this.retractable ? (req.gearDown ? 1 : 0) : 1;
     s.spoilerPos = this.spec.hasSpoilers ? clamp(req.spoiler ?? 0, 0, 1) : 0;
     s.elevator = 0;
@@ -975,7 +1119,25 @@ export class RigidBodyFlightModel implements FlightModel {
       s.enginePower = this.fan.idleThrust + (1 - this.fan.idleThrust) * th;
     } else if (this.piston) {
       s.enginePower = this.pistonPowerTarget(th);
+    } else if (this.jet !== null) {
+      this.jet.setSteady(th);
+      s.enginePower = this.jetPowerFraction();
     }
+  }
+
+  /** Fighters: net thrust now as a share of the static MAX rating, 0..1 (SimState.enginePower). */
+  private jetPowerFraction(): number {
+    const jet = this.jet as AfterburningEngine;
+    const levels = jet.levels(this.mach, this.atmo, this.thrustLevels);
+    return clamp(jet.thrustAt(levels) / jet.maxStaticThrustN, 0, 1);
+  }
+
+  /** Fighters: effective high-lift position for a flap-lever detent and the gear lever (design.md 4.8). */
+  private fighterFlapTarget(leverIndex: number, gearDown: boolean): number {
+    const hl = (this.fighter as FighterParams).highLift;
+    const lever = hl.mode === 'gear' ? 0 : this.spec.flaps[leverIndex].position;
+    const gear = hl.mode !== 'lever' && gearDown ? 1 : 0;
+    return lever > gear ? lever : gear;
   }
 
   private groundOverride = false;
@@ -1097,6 +1259,10 @@ export class RigidBodyFlightModel implements FlightModel {
     this.alphaPrev = 0;
     this.alphaRate = 0;
     this.pitchIntegral = 0;
+    if (this.fcs !== null) {
+      this.fcs.reset(this.theta, this.psi, this.alpha, s.pitchTrim, true, 1);
+      this.chute = 'stowed';
+    }
   }
 
   // =============================================================================================
@@ -1296,6 +1462,10 @@ export class RigidBodyFlightModel implements FlightModel {
       this.flapDrag = this.flapDragTab[i] + (this.flapDragTab[i + 1] - this.flapDragTab[i]) * t;
       this.pitchFlap = this.pitchFlapTab[i] + (this.pitchFlapTab[i + 1] - this.pitchFlapTab[i]) * t;
     }
+    if (this.fighter !== null) {
+      this.refreshFighter(lift0, maxWing);
+      return;
+    }
     // Compressibility: steeper lift curve, lower maximum lift.
     let slopeFactor = 1;
     let maxFactor = 1;
@@ -1318,6 +1488,51 @@ export class RigidBodyFlightModel implements FlightModel {
     this.alphaStallNeg = (this.clMinWing - (slope * round) / 2 - this.cl0) / slope;
     this.alphaLinMin = this.alphaStallNeg + round;
     this.roundK = slope / (2 * round);
+  }
+
+  /**
+   * Fighters: lift curve, drag, stability and control power at the present Mach number from the
+   * Mach tables (design.md 2.3-2.6), on top of the interpolated high-lift configuration.
+   */
+  private refreshFighter(lift0: number, maxWing: number): void {
+    const aero = this.params.aero;
+    const fa = (this.fighter as FighterParams).aero;
+    const tables = this.machTables as MachTableSet;
+    tables.evaluate(this.mach);
+    const t = tables.values;
+    const slope = t[MACH_CL_ALPHA];
+    const round = aero.stallRoundDeg * DEG_TO_RAD;
+    this.clSlope = slope;
+    this.cl0 = lift0;
+    this.clMaxWing = maxWing * t[MACH_CL_MAX_RATIO];
+    this.clMinWing = aero.liftMin * (this.clMaxWing / (maxWing > 0 ? maxWing : 1));
+    this.alphaStall = (this.clMaxWing + (slope * round) / 2 - this.cl0) / slope;
+    this.alphaLinMax = this.alphaStall - round;
+    this.alphaStallNeg = (this.clMinWing - (slope * round) / 2 - this.cl0) / slope;
+    this.alphaLinMin = this.alphaStallNeg + round;
+    this.roundK = slope / (2 * round);
+    // Usable lift: at the FCS angle-of-attack limit, or the lift peak if that comes first.
+    const aLim = (this.fcs as FighterFcs).aoaLimitRad;
+    let usable = this.clMaxWing;
+    if (aLim < this.alphaStall) {
+      if (aLim <= this.alphaLinMax) usable = this.cl0 + slope * aLim;
+      else {
+        const d = this.alphaStall - aLim;
+        usable = this.clMaxWing - this.roundK * d * d;
+      }
+    }
+    this.fUsableCl = usable;
+    this.fCd0 = t[MACH_CD0];
+    this.fInducedK = inducedDragFactor(t[MACH_SUCTION], fa.planform.aspectRatio, slope);
+    this.fCmAlpha = -slope * t[MACH_MARGIN];
+    this.fPitchPower = t[MACH_PITCH_POWER];
+    this.fRollPower = t[MACH_ROLL_POWER];
+    // Trimmed maximum lift: the wing's lift at the limit plus the stabilator's own lift where it is
+    // held to trim there (with relaxed stability the tail lifts, so the trimmed value is higher).
+    const aUse = aLim < this.alphaStall ? aLim : this.alphaStall;
+    const control = aero.pitchElevator * this.fPitchPower;
+    const trimDeflection = clamp(-(aero.pitch0 + this.pitchFlap + this.fCmAlpha * Math.sin(aUse)) / control, -1, 1);
+    this.clMaxTrim = usable + aero.liftElevator * trimDeflection;
   }
 
   /**
@@ -1371,10 +1586,11 @@ export class RigidBodyFlightModel implements FlightModel {
   private updateSystems(dt: number, input: ControlInput): void {
     const s = this.state;
     const sys = this.params.systems;
-    const detents = this.flapPosTab.length;
+    const detents = this.fighter !== null ? this.spec.flaps.length : this.flapPosTab.length;
     const index = clamp(Math.round(Number.isFinite(input.flapIndex) ? input.flapIndex : 0), 0, detents - 1);
     s.flapIndex = index;
-    s.flapPos = approach(s.flapPos, this.flapPosTab[index], dt / sys.flapTimeS);
+    const flapTarget = this.fighter !== null ? this.fighterFlapTarget(index, input.gearDown === true) : this.flapPosTab[index];
+    s.flapPos = approach(s.flapPos, flapTarget, dt / sys.flapTimeS);
     if (this.retractable) {
       // The gear cannot retract while it carries weight.
       const target = input.gearDown || this.wheelsOnGround > 0 ? 1 : 0;
@@ -1382,10 +1598,112 @@ export class RigidBodyFlightModel implements FlightModel {
     } else {
       s.gearPos = 1;
     }
-    const spoilerTarget = this.spec.hasSpoilers ? clamp(input.spoiler, 0, 1) : 0;
+    let spoilerTarget = this.spec.hasSpoilers ? clamp(input.spoiler, 0, 1) : 0;
+    if (this.fighter !== null) {
+      // F-16: the split speedbrakes open only to 43 of 60 deg with the gear down (nozzle clearance).
+      const limit = this.fighter.speedbrake.gearDownLimit;
+      if (limit !== null && s.gearPos > 0.5 && spoilerTarget > limit) spoilerTarget = limit;
+    }
     s.spoilerPos = approach(s.spoilerPos, spoilerTarget, dt / sys.spoilerTimeS);
     s.brake = approach(s.brake, clamp(input.brake, 0, 1), dt / 0.15);
     s.throttle = clamp(input.throttle, 0, 1);
+    if (this.fighter !== null && this.fighter.dragChute !== null) this.updateChute(clamp(input.brake, 0, 1));
+  }
+
+  /**
+   * Brake parachute (design.md 4.8): streamed when the brakes are applied on the ground above 30 kt
+   * and below its deployment speed; jettisoned below 30 kt, when the lever goes past MIL, or once
+   * airborne; stays jettisoned until the next spawn.
+   */
+  private updateChute(brake: number): void {
+    const s = this.state;
+    const chute = (this.fighter as FighterParams).dragChute as { cdAreaM2: number; maxDeployKcas: number };
+    const groundSpeed = Math.sqrt(this.vN * this.vN + this.vE * this.vE);
+    const onGround = this.wheelsOnGround > 0;
+    const detent = (this.jet as AfterburningEngine).params.leverDetent;
+    if (this.chute === 'stowed') {
+      if (onGround && brake > 0 && this.brakePrev === 0 && groundSpeed > 30 * KT && casFromMach(this.mach, this.atmo.pressurePa) < chute.maxDeployKcas * KT) {
+        this.chute = 'deployed';
+      }
+    } else if (this.chute === 'deployed') {
+      if (groundSpeed < 30 * KT || s.throttle > detent || !onGround) this.chute = 'jettisoned';
+    }
+    this.brakePrev = brake;
+  }
+
+  /** Fighters: fill the flight-control laws' inputs, run them, and take their surface commands. */
+  private updateFighterLaws(dt: number, input: ControlInput, mode: HandlingMode): void {
+    const s = this.state;
+    const io = this.fcsIo;
+    const fcs = this.fcs as FighterFcs;
+    io.dt = dt;
+    io.assisted = mode === 'assisted';
+    io.onGround = this.wheelsOnGround > 0;
+    io.gearLever = input.gearDown === true;
+    io.stickPitch = Number.isFinite(input.pitch) ? input.pitch : 0;
+    io.stickRoll = Number.isFinite(input.roll) ? input.roll : 0;
+    io.stickYaw = Number.isFinite(input.yaw) ? input.yaw : 0;
+    io.trimInput = Number.isFinite(input.pitchTrim) ? input.pitchTrim : 0;
+    io.v = this.airspeed;
+    io.qbar = this.qbar;
+    io.rho = this.atmo.densityKgM3;
+    io.mach = this.mach;
+    io.cas = casFromMach(this.mach, this.atmo.pressurePa);
+    io.alpha = this.alpha;
+    io.beta = this.beta;
+    io.p = s.omega[0];
+    io.q = s.omega[1];
+    io.r = s.omega[2];
+    io.phi = this.phi;
+    io.theta = this.theta;
+    io.psi = this.psi;
+    io.nz = this.gLoad;
+    const weight = s.massKg * this.gravity;
+    io.nzPath = (this.fx * Math.sin(this.alpha) - this.fz * Math.cos(this.alpha)) / weight;
+    io.gravityPath = Math.cos(this.alpha) * Math.cos(this.phi) * Math.cos(this.theta) + Math.sin(this.alpha) * Math.sin(this.theta);
+    io.mass = s.massKg;
+    io.gravity = this.gravity;
+    io.ixx = this.ixx;
+    io.iyy = this.iyy;
+    io.izz = this.izz;
+    io.wingArea = this.wingArea;
+    io.span = this.span;
+    io.chord = this.chord;
+    io.clAlpha = this.clSlope;
+    io.cmAlpha = this.fCmAlpha;
+    const aero = this.params.aero;
+    io.pitchQ = aero.pitchQ;
+    io.rollP = aero.rollP;
+    io.yawR = aero.yawR;
+    io.alphaStall = this.alphaStall;
+    io.clUsable = this.fUsableCl;
+    io.pitchCtrl = this.pitchCtrlMoment;
+    // Everything but the controls, including the inertial coupling of the rigid-body equations
+    // (as integrated in step()), so the laws invert the whole rotational dynamics.
+    const p = s.omega[0];
+    const q = s.omega[1];
+    const r = s.omega[2];
+    io.pitchOther = this.my - (this.ixx - this.izz) * r * p - this.pitchCtrlMoment * (s.elevator + s.pitchTrim);
+    io.rollAil = this.rollAilMoment;
+    io.rollRud = this.rollRudMoment;
+    io.yawAil = this.yawAilMoment;
+    io.yawRud = this.yawRudMoment;
+    const aileron = s.aileron + this.rollTrim;
+    const rudder = s.rudder + this.yawTrim;
+    io.rollOther = this.mx - (this.izz - this.iyy) * q * r - this.rollAilMoment * aileron - this.rollRudMoment * rudder;
+    io.yawOther = this.mz - (this.iyy - this.ixx) * p * q - this.yawAilMoment * aileron - this.yawRudMoment * rudder;
+    io.elevator = s.elevator;
+    io.pitchTrim = s.pitchTrim;
+    io.trimRate = this.params.systems.trimRate;
+    io.groundSpeed = Math.sqrt(this.vN * this.vN + this.vE * this.vE);
+    io.wheelHeight = this.hasGround && s.gearPos > 0.5 ? this.lowestPointHeight() : Number.NaN;
+    io.tailArm = this.tailArmM;
+    fcs.update(io);
+    this.elevatorCmd = io.elevatorCmd;
+    this.aileronCmd = io.aileronCmd;
+    this.rudderCmd = io.rudderCmd;
+    s.pitchTrim = io.newPitchTrim;
+    this.limiterActive = io.limiterActive;
   }
 
   private updateRealistic(dt: number, input: ControlInput): void {
@@ -1637,12 +1955,16 @@ export class RigidBodyFlightModel implements FlightModel {
     } else if (this.piston) {
       const target = this.pistonPowerTarget(s.throttle);
       s.enginePower += (target - s.enginePower) * (dt / (this.piston.responseS + dt));
+    } else if (this.jet !== null) {
+      this.jet.update(dt, s.throttle);
+      s.enginePower = this.jetPowerFraction();
     }
   }
 
   private currentEngineRpm(): number {
     const s = this.state;
     if (this.fan) return this.fan.n1Max * Math.sqrt(Math.max(0, s.enginePower));
+    if (this.jet !== null) return this.jet.rpmPercent();
     const e = this.piston as PistonEngineParams;
     if (e.fixedPitch) {
       // A fixed-pitch propeller absorbs power roughly with the cube of its speed.
@@ -1658,6 +1980,18 @@ export class RigidBodyFlightModel implements FlightModel {
     const governed = e.ratedRpm * (0.8 + 0.2 * load);
     const rpm = e.idleRpm + (governed - e.idleRpm) * Math.min(1, 4 * load);
     return rpm;
+  }
+
+  /**
+   * Fighters: speedbrake drag coefficient at full travel. The F/A-18E has no speedbrake panel: its
+   * speedbrake function deflects control surfaces, "more as speed decreases" (Flight International
+   * 2000), modelled as a drag that grows as dynamic pressure falls.
+   */
+  private speedbrakeDrag(): number {
+    const sb = (this.fighter as FighterParams).speedbrake;
+    const cd = this.params.aero.spoilerDrag;
+    if (sb.qbarFade === null) return cd;
+    return cd * clamp(sb.qbarFade.atZeroQ - this.qbar / sb.qbarFade.refPa, sb.qbarFade.min, sb.qbarFade.max);
   }
 
   // =============================================================================================
@@ -1732,6 +2066,8 @@ export class RigidBodyFlightModel implements FlightModel {
         const slipstream = powered / (powered + qbar * this.propDiscArea * this.engineCount + 1e-6);
         propYaw = -e.rotation * powered * this.propDiameter * (e.pFactor * sinAlpha * forwardPos + e.swirl * slipstream);
       }
+    } else if (this.jet !== null) {
+      thrust = this.jet.thrustAt(this.jet.levels(this.mach, this.atmo, this.thrustLevels));
     }
     this.thrust = thrust;
     const tailQ = qbar + wash;
@@ -1769,12 +2105,17 @@ export class RigidBodyFlightModel implements FlightModel {
     const cl = clWing + (aero.liftElevator * tailDeflection * forwardPos * tailQ) / (qbar > 1 ? qbar : 1) + aero.liftPitchRate * qHat;
 
     // ---- drag -----------------------------------------------------------------------------------
+    // (Fighters: zero-lift drag, induced-drag factor and speedbrake drag from the Mach tables.)
+    const fighter = this.fighter;
+    const drag0 = fighter !== null ? this.fCd0 : aero.drag0;
+    const spoilerDrag = fighter !== null ? this.speedbrakeDrag() : aero.spoilerDrag;
+    const inducedK = fighter !== null ? this.fInducedK : this.inducedK;
     let cd =
-      aero.drag0 +
+      drag0 +
       this.flapDrag +
       aero.gearDrag * s.gearPos +
-      aero.spoilerDrag * s.spoilerPos +
-      this.inducedK * inducedFactor * cl * cl +
+      spoilerDrag * s.spoilerPos +
+      inducedK * inducedFactor * cl * cl +
       separation * aero.flatPlateDrag * sinAlpha * sinAlpha;
     if (aero.wave) {
       const mdd = aero.wave.mdd0 - aero.wave.mddPerCl * Math.abs(cl);
@@ -1811,14 +2152,19 @@ export class RigidBodyFlightModel implements FlightModel {
     const stallRoll = (STALL_ROLL_FRACTION * (devLeft - devRight) * this.panelArm) / 2;
     const stallYaw = ((sepRight - sepLeft) * aero.flatPlateDrag * sinAlpha * sinAlpha * this.panelArm) / 2;
     const aileronPower = 1 - 0.6 * separation;
+    // (Fighters: pitch stiffness and control power vary with Mach; the stabilator is its own trim.)
+    const rollAileron = fighter !== null ? aero.rollAileron * this.fRollPower : aero.rollAileron;
+    const pitchAlpha = fighter !== null ? this.fCmAlpha : aero.pitchAlpha;
+    const pitchElevator = fighter !== null ? aero.pitchElevator * this.fPitchPower : aero.pitchElevator;
+    const pitchTrim = fighter !== null ? aero.pitchTrim * this.fPitchPower : aero.pitchTrim;
     let mx =
-      qSb * (aero.rollBeta * sinBeta * forward + aero.rollAileron * aileron * aileronPower * forwardPos + stallRoll) +
+      qSb * (aero.rollBeta * sinBeta * forward + rollAileron * aileron * aileronPower * forwardPos + stallRoll) +
       tailS * b * aero.rollRudder * rudder * forwardPos +
       dampB * (aero.rollP * p + aero.rollR * r) +
       propTorque;
     let my =
-      qSc * (aero.pitch0 + aero.pitchAlpha * sinAlpha + this.pitchFlap + aero.pitchStall * separation + aero.pitchSpoiler * s.spoilerPos) +
-      tailS * c * (aero.pitchElevator * s.elevator + aero.pitchTrim * s.pitchTrim) * forwardPos +
+      qSc * (aero.pitch0 + pitchAlpha * sinAlpha + this.pitchFlap + aero.pitchStall * separation + aero.pitchSpoiler * s.spoilerPos) +
+      tailS * c * (pitchElevator * s.elevator + pitchTrim * s.pitchTrim) * forwardPos +
       dampC * aero.pitchQ * q +
       thrust * this.thrustArmZ;
     let mz =
@@ -1826,6 +2172,22 @@ export class RigidBodyFlightModel implements FlightModel {
       tailS * b * aero.yawRudder * rudder * forwardPos +
       dampB * (aero.yawR * r + aero.yawP * p) +
       propYaw;
+
+    if (fighter !== null) {
+      // Brake parachute: drag along the relative wind.
+      if (this.chute === 'deployed' && v > 1) {
+        const chuteDrag = qbar * (fighter.dragChute as { cdAreaM2: number }).cdAreaM2;
+        fx -= (chuteDrag * this.ua) / v;
+        fy -= (chuteDrag * this.va) / v;
+        fz -= (chuteDrag * this.wa) / v;
+      }
+      // Moment per unit of each control, for the flight-control laws' dynamic inversion.
+      this.pitchCtrlMoment = tailS * c * pitchElevator * forwardPos;
+      this.rollAilMoment = qSb * rollAileron * aileronPower * forwardPos;
+      this.rollRudMoment = tailS * b * aero.rollRudder * forwardPos;
+      this.yawAilMoment = qSb * aero.yawAileron * forwardPos;
+      this.yawRudMoment = tailS * b * aero.yawRudder * forwardPos;
+    }
 
     // Normal load factor from the aerodynamic and thrust forces (gear loads are added below).
     const weight = s.massKg * G0;

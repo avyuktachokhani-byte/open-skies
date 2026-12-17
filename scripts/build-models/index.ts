@@ -1,7 +1,7 @@
 /**
  * Generates the aircraft exterior models and their manifest:
  *
- *   npx tsx scripts/build-models/index.ts            # all five
+ *   npx tsx scripts/build-models/index.ts            # all ten
  *   npx tsx scripts/build-models/index.ts a320neo    # a subset (the manifest is NOT rewritten)
  *
  * Outputs public/models/<id>.glb and src/data/modelManifest.ts.
@@ -16,7 +16,12 @@ import { buildA359 } from './aircraft/a359';
 import { buildB789 } from './aircraft/b789';
 import { buildC172s } from './aircraft/c172s';
 import { buildDa62 } from './aircraft/da62';
-import type { AircraftBuild, AircraftManifestEntry } from './aircraft/common';
+import { buildF16c } from './aircraft/f16c';
+import { buildFa18e } from './aircraft/fa18e';
+import { buildF35a } from './aircraft/f35a';
+import { buildTyphoon } from './aircraft/typhoon';
+import { buildSu27 } from './aircraft/su27';
+import type { AircraftBuild, AircraftManifestEntry, FighterManifestEntry, SurfaceGains } from './aircraft/common';
 import type { ModelStats } from './lib/model';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -27,6 +32,11 @@ export const AIRCRAFT_BUILDERS: Record<AircraftId, () => AircraftBuild> = {
   a320neo: buildA320neo,
   b789: buildB789,
   a359: buildA359,
+  f16c: buildF16c,
+  fa18e: buildFa18e,
+  f35a: buildF35a,
+  typhoon: buildTyphoon,
+  su27: buildSu27,
 };
 
 /** Hard limits from the engineering brief. */
@@ -41,6 +51,45 @@ interface Built {
 
 function fmt(v: readonly number[]): string {
   return `[${v.join(', ')}]`;
+}
+
+function fighterSource(fighter: FighterManifestEntry): string {
+  const r3 = (v: readonly number[]): number[] => v.map((x) => Math.round(x * 10000) / 10000);
+  const hinge = (h: { node: string; pivot: number[]; axis: number[]; minDeg: number; maxDeg: number }): string =>
+    `node: '${h.node}', pivot: ${fmt(h.pivot)}, axis: ${fmt(h.axis)}, minDeg: ${h.minDeg}, maxDeg: ${h.maxDeg}`;
+  const gains = (g: SurfaceGains): string =>
+    `{ ${Object.entries(g)
+      .map(([k, v]) => `${k}: ${Math.round(v * 1000) / 1000}`)
+      .join(', ')} }`;
+  const I = '        ';
+  const surfaces = fighter.surfaces.map((s) => `${I}{ ${hinge(s)}, gains: ${gains(s.gains)} },`).join('\n');
+  const nozzles = fighter.nozzles
+    .map(
+      (n) => `${I}{
+${I}  engine: ${n.engine},
+${I}  restOpening: ${n.restOpening},
+${I}  degPerUnit: ${n.degPerUnit},
+${I}  flame: { node: '${n.flame.node}', origin: ${fmt(r3(n.flame.origin))} },
+${I}  petals: [
+${n.petals.map((p) => `${I}    { node: '${p.node}', pivot: ${fmt(r3(p.pivot))}, axis: ${fmt(r3(p.axis))} },`).join('\n')}
+${I}  ],
+${I}},`,
+    )
+    .join('\n');
+  const doors = fighter.gearDoors
+    .map((d) => `${I}{ node: '${d.node}', pivot: ${fmt(d.pivot)}, axis: ${fmt(d.axis)}, leg: '${d.leg}', openDeg: ${d.openDeg} },`)
+    .join('\n');
+  return `
+    fighter: {
+      surfaces: [
+${surfaces}
+      ],
+      nozzles: [
+${nozzles}
+      ],
+      canopy: { ${hinge(fighter.canopy)} },
+      gearDoors: ${doors.length === 0 ? '[]' : `[\n${doors}\n      ]`},
+    },`;
 }
 
 function manifestSource(built: readonly Built[]): string {
@@ -75,7 +124,7 @@ function manifestSource(built: readonly Built[]): string {
     ailerons: ${list(entry.ailerons.map(hinge), I)},
     elevators: ${list(entry.elevators.map(hinge), I)},
     rudder: ${hinge(entry.rudder)},
-    spoilers: ${list(entry.spoilers.map(hinge), I)},
+    spoilers: ${list(entry.spoilers.map(hinge), I)},${entry.fighter ? fighterSource(entry.fighter) : ''}
   },`;
     })
     .join('\n');
@@ -105,6 +154,17 @@ function manifestSource(built: readonly Built[]): string {
  *               is the rest pose. Fixed gear has retractAngleDeg 0.
  *  - props:     spin about \`axis\` (+Z, the thrust line); a positive angle is clockwise seen
  *               from the cockpit. props are numbered from the left wing to the right.
+ *
+ * Fighters (\`fighter\`) move every aerodynamic surface by MIXED commands: a surface's angle is
+ * the sum of its \`gains\` times the commands (pitch, roll, yaw: the control-surface commands
+ * -1..1 with the signs above; flap: flap degrees; speedbrake: extension 0..1; lef: leading-edge
+ * flap degrees), clamped to [minDeg, maxDeg], with the same hinge sign conventions (trailing /
+ * leading edge down, rudder trailing edge right, panel up / out positive). Their civil lists
+ * (flaps, ailerons, elevators, spoilers) are empty and \`rudder\` repeats the first rudder.
+ *  - nozzles:   each petal turns by (nozzle - restOpening) * degPerUnit about its axis
+ *               (positive opens); the flame node is shown only while the afterburner burns.
+ *  - canopy:    0 (closed) .. maxDeg (open).
+ *  - gearDoors: openDeg * the door's leg extension (open with the gear down).
  */
 
 import type { AircraftId } from '../sim/types';
@@ -141,6 +201,45 @@ export interface ModelProp {
   axis: ModelVec3;
 }
 
+/** Degrees of deflection per unit of each command (see the header). */
+export interface ModelSurfaceGains {
+  pitch?: number;
+  roll?: number;
+  yaw?: number;
+  flap?: number;
+  speedbrake?: number;
+  lef?: number;
+}
+
+export interface ModelSurface extends ModelHinge {
+  gains: ModelSurfaceGains;
+}
+
+export interface ModelNozzle {
+  /** Index into AircraftSpec.geometry.engines. */
+  engine: number;
+  /** Nozzle opening (Telemetry.nozzle) of the modelled rest pose. */
+  restOpening: number;
+  degPerUnit: number;
+  flame: { node: string; origin: ModelVec3 };
+  petals: readonly { node: string; pivot: ModelVec3; axis: ModelVec3 }[];
+}
+
+export interface ModelGearDoor {
+  node: string;
+  pivot: ModelVec3;
+  axis: ModelVec3;
+  leg: 'nose' | 'mainL' | 'mainR';
+  openDeg: number;
+}
+
+export interface FighterModelParts {
+  surfaces: readonly ModelSurface[];
+  nozzles: readonly ModelNozzle[];
+  canopy: ModelHinge;
+  gearDoors: readonly ModelGearDoor[];
+}
+
 export interface AircraftModelManifest {
   /** Path under the site root. */
   url: string;
@@ -158,6 +257,8 @@ export interface AircraftModelManifest {
   elevators: readonly ModelHinge[];
   rudder: ModelHinge;
   spoilers: readonly ModelHinge[];
+  /** Fighters only (see the header). */
+  fighter?: FighterModelParts;
 }
 
 export const AIRCRAFT_MODELS: Record<AircraftId, AircraftModelManifest> = {

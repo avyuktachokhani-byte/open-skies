@@ -238,7 +238,7 @@ export function flyJetMaxLevelMach(id: AircraftId): CruiseResult {
 export const RUNWAY = { latDeg: 10, lonDeg: -30, heightM: 100, headingDeg: 90 };
 
 /** Flap detent used for take-off, by placard label. */
-export const TAKEOFF_FLAP_LABEL: Record<AircraftId, string> = { c172s: '10°', da62: 'T/O', a320neo: '1+F', b789: '5', a359: '1+F' };
+export const TAKEOFF_FLAP_LABEL: Partial<Record<AircraftId, string>> = { c172s: '10°', da62: 'T/O', a320neo: '1+F', b789: '5', a359: '1+F' };
 
 export function takeoffFlapIndex(id: AircraftId): number {
   return AIRCRAFT[id].flaps.findIndex((f) => f.label === TAKEOFF_FLAP_LABEL[id]);

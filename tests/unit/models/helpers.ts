@@ -271,6 +271,100 @@ export function auditOrientation(tris: Float32Array): OrientationAudit {
   return { inconsistentEdges, closedComponents, insideOutComponents, closedTriangles, openTriangles, openTrianglesFacingInward };
 }
 
+/**
+ * Volumes of the watertight pieces that enclose a negative volume (inside out), linked the same
+ * way as `auditOrientation`. Coincident face pairs (two caps meeting on a plane) close into a
+ * piece of zero volume and are not inside out in any visible sense; callers can tell them apart
+ * by the magnitude.
+ */
+export function insideOutVolumes(tris: Float32Array): number[] {
+  const count = tris.length / 9;
+  const ids = new Map<string, number>();
+  const vertex: number[] = new Array<number>(count * 3);
+  for (let c = 0; c < count * 3; c++) {
+    const k = `${Math.round(tris[c * 3] * 1e4)},${Math.round(tris[c * 3 + 1] * 1e4)},${Math.round(tris[c * 3 + 2] * 1e4)}`;
+    let id = ids.get(k);
+    if (id === undefined) {
+      id = ids.size;
+      ids.set(k, id);
+    }
+    vertex[c] = id;
+  }
+  const edges = new Map<string, number[]>();
+  for (let t = 0; t < count; t++) {
+    for (let e = 0; e < 3; e++) {
+      const a = vertex[t * 3 + e];
+      const b = vertex[t * 3 + ((e + 1) % 3)];
+      if (a === b) continue;
+      const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+      const list = edges.get(key) ?? [];
+      list.push(t);
+      edges.set(key, list);
+    }
+  }
+  const parent = Array.from({ length: count }, (_, i) => i);
+  const find = (i: number): number => {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  };
+  const open = new Set<number>();
+  for (const list of edges.values()) {
+    if (list.length === 2) parent[find(list[0])] = find(list[1]);
+    else if (list.length === 1) open.add(list[0]);
+  }
+  const volume = new Map<number, number>();
+  const isOpen = new Set<number>();
+  for (let t = 0; t < count; t++) {
+    const r = find(t);
+    const i = t * 9;
+    const v =
+      (tris[i] * (tris[i + 4] * tris[i + 8] - tris[i + 5] * tris[i + 7]) -
+        tris[i + 1] * (tris[i + 3] * tris[i + 8] - tris[i + 5] * tris[i + 6]) +
+        tris[i + 2] * (tris[i + 3] * tris[i + 7] - tris[i + 4] * tris[i + 6])) /
+      6;
+    volume.set(r, (volume.get(r) ?? 0) + v);
+    if (open.has(t)) isOpen.add(r);
+  }
+  return [...volume].filter(([r, v]) => !isOpen.has(r) && v <= 0).map(([, v]) => v);
+}
+
+/** True when a ray straight down (slightly tilted, as in `insideSolid`) from `p` hits any triangle. */
+export function hitsBelow(tris: Float32Array, p: readonly [number, number, number]): boolean {
+  const dx = 0.0137;
+  const dy = -0.9998;
+  const dz = 0.0113;
+  for (let i = 0; i < tris.length; i += 9) {
+    if (tris[i + 1] > p[1] && tris[i + 4] > p[1] && tris[i + 7] > p[1]) continue;
+    const e1x = tris[i + 3] - tris[i];
+    const e1y = tris[i + 4] - tris[i + 1];
+    const e1z = tris[i + 5] - tris[i + 2];
+    const e2x = tris[i + 6] - tris[i];
+    const e2y = tris[i + 7] - tris[i + 1];
+    const e2z = tris[i + 8] - tris[i + 2];
+    const px = dy * e2z - dz * e2y;
+    const py = dz * e2x - dx * e2z;
+    const pz = dx * e2y - dy * e2x;
+    const det = e1x * px + e1y * py + e1z * pz;
+    if (Math.abs(det) < 1e-12) continue;
+    const inv = 1 / det;
+    const tx = p[0] - tris[i];
+    const ty = p[1] - tris[i + 1];
+    const tz = p[2] - tris[i + 2];
+    const u = (tx * px + ty * py + tz * pz) * inv;
+    if (u < 0 || u > 1) continue;
+    const qx = ty * e1z - tz * e1y;
+    const qy = tz * e1x - tx * e1z;
+    const qz = tx * e1y - ty * e1x;
+    const v = (dx * qx + dy * qy + dz * qz) * inv;
+    if (v < 0 || u + v > 1) continue;
+    if ((e2x * qx + e2y * qy + e2z * qz) * inv > 1e-6) return true;
+  }
+  return false;
+}
+
 /** Exact distance from a point to the nearest triangle of a mesh. */
 export function distanceToMesh(tris: Float32Array, p: readonly [number, number, number]): number {
   let best = Infinity;

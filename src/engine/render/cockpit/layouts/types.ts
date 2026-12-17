@@ -88,6 +88,16 @@ export interface CabSpec {
   /** Height of the roof and its inset (the roof edge is the head's x scaled by this). */
   roofY: number;
   roofInset: number;
+  /**
+   * Bubble canopy: no roof plate and no wall above the head line, so the sky shows through the
+   * open top (fighters). The band's head line is then the canopy's highest frame line.
+   */
+  openRoof?: boolean;
+  /**
+   * Draw the head ledge, the frame along the top of the glazing (default true). False for a
+   * frameless one-piece bubble (F-16C, F-35A): no frame then runs across the view overhead.
+   */
+  headFrame?: boolean;
   colors: {
     wall: number;
     frame: number;
@@ -125,7 +135,7 @@ export const REQUIRED_ROLES: readonly InstrumentRole[] = [
 ];
 
 /** Painters (instruments/painters/*): each draws every face of a surface it knows by face id. */
-export type PainterId = 'analog' | 'g1000' | 'airbus' | 'boeing';
+export type PainterId = 'analog' | 'g1000' | 'airbus' | 'boeing' | 'fighter' | 'flanker';
 
 export interface FaceSpec {
   /** What the painter draws there (e.g. 'asi', 'pfd', 'ewd'). */
@@ -152,6 +162,26 @@ export interface SurfaceSpec {
   /** Refresh rate, Hz (the picture is redrawn only when the readings change). */
   hz: number;
   faces: FaceSpec[];
+  /**
+   * A see-through surface (HUD combiner): the painter draws only the symbology on a cleared
+   * canvas and the world shows through everywhere else.
+   */
+  transparent?: boolean;
+}
+
+/**
+ * Helmet-mounted display: symbology drawn in the pilot's view wherever the head turns (F-35A).
+ * One transparent face, `widthDeg` x `heightDeg` of the view, centred ahead of the eyes.
+ */
+export interface HmdSpec {
+  painter: PainterId;
+  /** Painter face id. */
+  face: string;
+  canvasWidth: number;
+  canvasHeight: number;
+  hz: number;
+  widthDeg: number;
+  heightDeg: number;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -238,4 +268,6 @@ export interface CockpitLayout {
   labels: LabelSpec[];
   /** Neutral head pitch for this cockpit, radians (negative looks down): the panel and the view ahead both fit. */
   restLookPitch: number;
+  /** Helmet-mounted display, drawn in view (types without a HUD). */
+  hmd?: HmdSpec;
 }

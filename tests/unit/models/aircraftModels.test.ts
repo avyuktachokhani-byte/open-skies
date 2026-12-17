@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { join } from 'node:path';
 import { AIRCRAFT_MODELS } from '@/data/modelManifest';
 import { AIRCRAFT_DATA, AIRCRAFT_DIMENSIONS } from '@/sim/aircraft/data';
-import { AIRCRAFT_IDS, type AircraftId, type Vec3 } from '@/sim/types';
+import { CIVIL_AIRCRAFT_IDS, type AircraftId, type Vec3 } from '@/sim/types';
 import {
   auditOrientation,
   bounds,
@@ -28,12 +28,16 @@ function toModel(p: Vec3): [number, number, number] {
 const models = new Map<AircraftId, LoadedModel>();
 
 beforeAll(async () => {
-  for (const id of AIRCRAFT_IDS) {
+  // The civil types. The fighters have their own file (fighterModels.test.ts): this block asks for
+  // separate flaps and ailerons, a single rudder, spoiler pairs, a nacelle under each engine and
+  // the civil livery names, which their airframes do not have.
+  for (const id of CIVIL_AIRCRAFT_IDS) {
     models.set(id, await loadModel(join(process.cwd(), 'public', 'models', `${id}.glb`)));
   }
 });
 
-describe.each(AIRCRAFT_IDS.map((id) => [id] as const))('aircraft model %s', (id) => {
+// Civil types only; see fighterModels.test.ts for the fighters.
+describe.each(CIVIL_AIRCRAFT_IDS.map((id) => [id] as const))('aircraft model %s', (id) => {
   const data = AIRCRAFT_DATA[id];
   const stance = AIRCRAFT_DIMENSIONS[id].stance;
   const manifest = AIRCRAFT_MODELS[id];
