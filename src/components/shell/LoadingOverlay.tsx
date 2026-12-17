@@ -44,6 +44,21 @@ export function LoadingOverlay() {
           {STAGE_TEXT[stage]}
           <span className={styles.loadingPercent}>{percent}%</span>
         </p>
+        {stage === 'idle' ? (
+          // Server-rendered and revealed by CSS alone after a minute: if the page's scripts never
+          // arrive (a dropped download), nothing else on the page can run to say so. Once the
+          // scripts run, the stage leaves 'idle' within a frame and this is removed.
+          <p className={styles.loadingSlow} data-testid="loading-slow">
+            Still starting. If nothing changes, check your connection and{' '}
+            <a className={styles.loadingReload} href="">
+              reload the page
+            </a>
+            .
+          </p>
+        ) : null}
+        <noscript>
+          <p className={styles.loadingNoScript}>Open Skies needs JavaScript. Turn it on in your browser and reload the page.</p>
+        </noscript>
       </div>
     </div>
   );

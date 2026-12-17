@@ -500,3 +500,55 @@ test.describe('failover', () => {
     ).toEqual([]);
   });
 });
+
+test.describe('the page itself cannot start', () => {
+  test('its scripts never arrive: after a minute the loading screen says so, and its reload link starts the game', async ({
+    page,
+  }) => {
+    // Every script chunk of the page is dropped, as a download cut off on the way would be: the
+    // server-rendered loading screen is all there is, and no script can run to change it.
+    const dropScripts = (route: Route) => route.abort('connectionreset');
+    await page.route('**/_next/static/chunks/**', dropScripts);
+    await page.goto('/?e2e=1&world=fixture');
+
+    const overlay = page.getByTestId('loading-overlay');
+    await expect(overlay).toContainText('Starting');
+    const slow = page.getByTestId('loading-slow');
+    await expect(slow).toHaveCount(1);
+    await expect(slow).toBeHidden();
+    // Still hidden well before the minute is up ...
+    await page.waitForTimeout(40_000);
+    await expect(slow).toBeHidden();
+    // ... and shown once it is.
+    await expect(slow).toBeVisible({ timeout: 40_000 });
+    await expect(slow).toContainText('Still starting. If nothing changes, check your connection and reload the page.');
+    expect(await page.evaluate(() => window.__openSkies)).toBeUndefined();
+
+    // The link is a plain reload of the same address: with the scripts back, the game starts.
+    await page.unroute('**/_next/static/chunks/**', dropScripts);
+    const watch = watchPage(page);
+    await page.getByRole('link', { name: 'reload the page' }).click();
+    await page.waitForFunction(() => window.__openSkies !== undefined, undefined, { timeout: 120_000 });
+    expect(new URL(page.url()).search).toBe('?e2e=1&world=fixture');
+    await waitUntilReady(page);
+    // Once the scripts run, the message is gone from the page, not just hidden.
+    await expect(slow).toHaveCount(0);
+    expect(watch.problems).toEqual(NO_PROBLEMS);
+  });
+
+  test('JavaScript switched off: the loading screen says the game needs it', async ({ browser }, info) => {
+    const use = info.project.use;
+    const context = await browser.newContext({
+      baseURL: use.baseURL,
+      viewport: use.viewport,
+      deviceScaleFactor: use.deviceScaleFactor,
+      isMobile: use.isMobile,
+      hasTouch: use.hasTouch,
+      javaScriptEnabled: false,
+    });
+    const page = await context.newPage();
+    await page.goto('/?e2e=1&world=fixture');
+    await expect(page.getByText('Open Skies needs JavaScript. Turn it on in your browser and reload the page.')).toBeVisible();
+    await context.close();
+  });
+});

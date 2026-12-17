@@ -100,6 +100,43 @@
   color: var(--color-text);
 }
 
+/*
+ * Shown by CSS alone after a minute at "Starting": the page's scripts have not run, so no script
+ * can show it. The reveal is an animation delay, which the reduced-motion rule (it shortens
+ * durations, not delays) leaves as it is.
+ */
+.loadingSlow {
+  max-width: 34ch;
+  margin: 0;
+  color: var(--color-text-dim);
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: center;
+  visibility: hidden;
+  animation: loadingSlowReveal 0s linear 60s forwards;
+}
+
+@keyframes loadingSlowReveal {
+  to {
+    visibility: visible;
+  }
+}
+
+.loadingReload {
+  color: var(--color-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.loadingNoScript {
+  max-width: 34ch;
+  margin: 0;
+  color: var(--color-text);
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: center;
+}
+
 /* --- Scenery banner --- */
 
 .banner {
